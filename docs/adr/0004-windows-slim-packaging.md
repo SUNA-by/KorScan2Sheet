@@ -1,4 +1,4 @@
-# ADR-0004: Windows one-dir 슬림 패키징 및 서드파티 라이선스 고지
+# ADR-0004: Windows onefile 단일 `.exe` 슬림 패키징 및 서드파티 라이선스 고지
 
 - 상태: Accepted
 - 날짜: 2026-12-28
@@ -21,15 +21,18 @@ CLI(`korscan2sheet`)와 선택적 데스크톱 GUI(`korscan2sheet-gui`)를 실�
 
 ### 1. 빌드 스크립트와 타깃
 
-- `scripts/build_windows.py`가 PyInstaller `--onedir` 슬림 번들을 생성한다.
+- `scripts/build_windows.py`가 기본 `--mode onefile`로 PyInstaller `--onefile` 단일 `.exe`를 생성한다.
+  레거시 `--mode onedir`은 기존 폴더 + `.zip` 번들을 생성한다.
+- `--mode`는 `onefile`(기본값) / `onedir`(레거시) 두 가지를 지원한다.
 - `--target`은 다음 세 가지를 지원한다.
-  - `cli`: 앱 이름 `korscan2sheet`, 엔트리포인트 `src/korscan2sheet/__main__.py`, `--console`.
-  - `gui`: 앱 이름 `korscan2sheet-gui`, 엔트리포인트 `src/korscan2sheet/gui/app.py`, `--windowed`.
+  - `cli`: 논리 앱 이름 `korscan2sheet`, 엔트리포인트 `src/korscan2sheet/__main__.py`, `--console`.
+  - `gui`: 논리 앱 이름 `korscan2sheet-gui`, 엔트리포인트 `src/korscan2sheet/gui/app.py`, `--windowed`.
   - `both`(기본값): `cli` → `gui` 순서로 두 타깃을 빌드.
-- 각 명령은 `[python, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--name", <app>, "--distpath", <repo>/dist, "--workpath", <repo>/build/pyinstaller/<target>, "--specpath", <repo>/build/pyinstaller/<target>/spec, "--paths", <repo>/src, "--collect-submodules", "korscan2sheet", "--log-level", "WARN", "--console"|"--windowed", <제외 모듈>, <entrypoint>]` 형태의 리스트 인자로 구성한다.
+- 각 명령은 `[python, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile"|"--onedir", "--name", <onefile: korscan2sheet-<version>-windows-<cli|gui> | onedir: app name>, "--distpath", <repo>/dist, "--workpath", <repo>/build/pyinstaller/<target>, "--specpath", <repo>/build/pyinstaller/<target>/spec, "--paths", <repo>/src, "--collect-submodules", "korscan2sheet", "--log-level", "WARN", "--console"|"--windowed", <제외 모듈>, <entrypoint>]` 형태의 리스트 인자로 구성한다.
 - 실제 실행은 `subprocess.run(argv, cwd=<repo>, shell=False, check=False)`로만 수행한다.
-- 출력 디렉터리는 `dist/korscan2sheet`, `dist/korscan2sheet-gui`이며 `build/`는 작업/스펙 전용으로 둔다.
-  두 디렉터리와 `*.spec`은 `.gitignore`로 제외하고 저장소에 커밋하지 않는다.
+- 출력은 `onefile` 모드에서 `dist/korscan2sheet-<version>-windows-<cli|gui>.exe`(타깃별 단일 실행 파일),
+  `onedir` 모드에서 `dist/korscan2sheet`, `dist/korscan2sheet-gui` 폴더이다. `build/`는 작업/스펙 전용으로 두며
+  `dist/`, `build/`, `*.spec`, `*.exe`는 `.gitignore`로 제외하고 저장소에 커밋하지 않는다.
 
 ### 2. 제외 모듈 목록과 `gui` extra 포함 범위
 
@@ -51,28 +54,32 @@ CLI(`korscan2sheet`)와 선택적 데스크톱 GUI(`korscan2sheet-gui`)를 실�
 
 - `--dry-run`은 PyInstaller를 import/실행하지 않고(`importlib.util.find_spec("PyInstaller")`로 존재 여부만 기록)
   다음을 JSON으로 표준출력에 기록하고 exit `0`으로 종료한다.
-  - `schema_version`, `dry_run`, `target`, `mode="onedir"`, `platform="windows"`, `version`(`pyproject.toml`),
+  - `schema_version`, `dry_run`, `target`, `mode="onefile"|"onedir"`, `platform="windows"`, `version`(`pyproject.toml`),
     `python`, `excluded_modules`, `pyinstaller_required=true`, `pyinstaller_available`
-  - `commands[]`: `target`, `entrypoint`, `app_name`, `windowed`, `argv`(리스트), `shell=false`, `cwd`, `output_dir`,
-    `excluded_modules`
-  - `output_dirs[]`, `archive`(`path`, `sha256_path`, `algorithm="sha256"`, `members`)
+  - `commands[]`: `target`, `entrypoint`, `app_name`, `windowed`, `argv`(리스트), `shell=false`, `cwd`,
+    `output_path`, `checksum_path`(onefile) 또는 `output_dir`(onedir), `excluded_modules`
+  - `onefile`: `artifacts[]`(`target`, `path`, `sha256_path`, `algorithm="sha256"`)
+  - `onedir`: `output_dirs[]`, `archive`(`path`, `sha256_path`, `algorithm="sha256"`, `members`)
 - `--dry-run`은 `dist/`/`build/` 디렉터리를 생성하지 않으며, `tests/unit/test_build_windows.py`가 `cli`/`gui`/`both`
-  계획과 제외 플래그를 검증한다.
+  계획(onefile 기본값 및 onedir 레거시), 제외 플래그, `.exe`/`.exe.sha256` 경로를 검증한다.
 - 재실행 가능한 오류는 다른 CLI 계약과 동일하게 JSON(`ok=false`, `code`, `exit_code`)으로 stderr에 기록한다.
-  - 잘못된 `--target`: `E_INVALID_OPTION`, exit `2`
+  - 잘못된 `--target`/`--mode`: `E_INVALID_OPTION`, exit `2`
   - PyInstaller 미설치 상태에서 실제 빌드 시도: `E_ENGINE_MISSING`, exit `4`
-  - PyInstaller 비정상 종료/빌드 실패: `E_BUILD_FAILED`, exit `1`
-  - 체크섬 대상 아카이브/출력 디렉터리 누락: `E_INPUT_NOT_FOUND`, exit `2`
+  - PyInstaller 비정상 종료/빌드 실패(onefile 산출 `.exe` 누락 포함): `E_BUILD_FAILED`, exit `1`
+  - 체크섬 대상 아카이브/출력 디렉터리 누락(onedir): `E_INPUT_NOT_FOUND`, exit `2`
 
-### 4. 아카이브와 SHA-256 체크섬 명명 규칙
+### 4. 실행 파일/아카이브와 SHA-256 체크섬 명명 규칙
 
-- 아카이브: `dist/korscan2sheet-<version>-windows-<target>.zip`
-  - `<version>`은 `pyproject.toml`의 `project.version`(현재 `0.1.0`), `<target>`은 `cli`/`gui`/`both`.
-  - zip 내부 최상위 디렉터리는 각 앱 이름(`korscan2sheet/`, `korscan2sheet-gui/`)이며 `ZIP_DEFLATED`로 저장한다.
-- 체크섬: `<archive>.sha256` (예: `korscan2sheet-0.1.0-windows-cli.zip.sha256`)
-  - 내용은 sha256sum 호환 형식 `<lowercase hex sha256><공백 2칸><zip 파일명>\n` (UTF-8).
-  - 해시는 1 MiB 청크 스트리밍으로 계산하며 알고리즘 식별자는 `sha256`으로 고정한다.
-- Release CI는 `dist/*.zip`과 `dist/*.zip.sha256`을 함께 아티팩트 업로드 및 GitHub Release에 첨부한다.
+- `onefile` 실행 파일(기본): `dist/korscan2sheet-<version>-windows-<cli|gui>.exe`
+  - `<version>`은 `pyproject.toml`의 `project.version`(현재 `0.1.0`), `<cli|gui>`는 타깃 키(`both`여도 타깃별 파일명).
+  - 압축 해제나 Python 설치 없이 파일 하나만 내려받아 실행할 수 있다.
+  - 체크섬 sidecar: `<exe>.sha256` (예: `korscan2sheet-0.1.0-windows-cli.exe.sha256`).
+- `onedir`(레거시): 아카이브 `dist/korscan2sheet-<version>-windows-<target>.zip`
+  - `<target>`은 `cli`/`gui`/`both`. zip 내부 최상위 디렉터리는 각 앱 이름(`korscan2sheet/`, `korscan2sheet-gui/`)이며
+    `ZIP_DEFLATED`로 저장하고 체크섬은 `<archive>.sha256`.
+- 체크섬 파일 내용은 sha256sum 호환 형식 `<lowercase hex sha256><공백 2칸><파일명>\n` (UTF-8).
+  해시는 1 MiB 청크 스트리밍으로 계산하며 알고리즘 식별자는 `sha256`으로 고정한다.
+- Release CI는 `dist/*.exe`와 `dist/*.exe.sha256`을 함께 아티팩트 업로드 및 GitHub Release에 첨부한다.
 
 ### 5. CI 전용 PyInstaller 설치와 Release 워크플로
 
@@ -80,12 +87,13 @@ CLI(`korscan2sheet`)와 선택적 데스크톱 GUI(`korscan2sheet-gui`)를 실�
   `--dry-run`과 단위 테스트는 PyInstaller 없이 동작해야 한다.
 - `.github/workflows/release.yml`이 `v*` 태그 푸시와 `workflow_dispatch`에서만 `python -m pip install "pyinstaller>=6.0,<7"`로
   빌드 전용 설치를 수행한다.
-- Release 워크플로는 `windows-latest`, Python `3.11`, `QT_QPA_PLATFORM=offscreen`에서 다음 순서를 강제한다.
+- Release 워크플로는 `windows-latest`, Python `3.11`, `QT_QPA_PLATFORM=offscreen`, `PYTHONUTF8=1`에서 다음 순서를 강제한다.
   1. `python -m pip install -e ".[dev,gui]"` 후 Ruff(`check`, `format --check`), `mypy src`, `pytest`, `scripts/check_offline.py`
-  2. `python scripts/build_windows.py --target both --dry-run` 검증
-  3. `python scripts/build_windows.py --target both` 실제 빌드
-  4. `dist/*.zip`, `dist/*.zip.sha256`을 `actions/upload-artifact@v4`로 업로드
-  5. 태그 푸시(`refs/tags/v*`)에서만 `softprops/action-gh-release@v2`로 GitHub Release 게시(`permissions: contents: write`).
+  2. `python scripts/build_windows.py --target both --mode onefile --dry-run` 검증
+  3. `python scripts/build_windows.py --target both --mode onefile` 실제 빌드
+  4. `dist/korscan2sheet-*-windows-cli.exe --version` 및 `doctor` 스모크 테스트로 실제 `.exe` 기동 검증
+  5. `dist/*.exe`, `dist/*.exe.sha256`을 `actions/upload-artifact@v4`로 업로드
+  6. 태그 푸시(`refs/tags/v*`)에서만 `softprops/action-gh-release@v2`로 GitHub Release 게시(`permissions: contents: write`).
      `workflow_dispatch`는 아티팩트 업로드까지만 수행한다.
 - `.github/workflows/ci.yml`은 `ubuntu-latest`/`windows-latest`, Python 3.11에서 `.[dev]`만 설치해
   Ruff, mypy, pytest, `scripts/check_offline.py`를 검증한다(PySide6/PyInstaller 미설치 상태에서 기본 스위트 통과).
@@ -106,15 +114,15 @@ CLI(`korscan2sheet`)와 선택적 데스크톱 GUI(`korscan2sheet-gui`)를 실�
 
 ## 결과
 
-- `scripts/build_windows.py`와 `release.yml`이 이 정책을 구현하며, `tests/unit/test_build_windows.py`가 dry-run 계획,
-  제외 모듈, `shell=False` 실행, 아카이브/체크섬 헬퍼를 검증한다.
+- `scripts/build_windows.py`와 `release.yml`이 onefile 단일 `.exe` 정책을 구현하며, `tests/unit/test_build_windows.py`가
+  dry-run 계획(onefile/onedir), 제외 모듈, `shell=False` 실행, `.exe`/`.exe.sha256` 및 레거시 아카이브/체크섬 헬퍼를 검증한다.
 - 기본 테스트 스위트는 PyInstaller/PySide6/실 OCR SDK 없이 100% 오프라인으로 실행된다.
-- 2026-12-28 v0.1.0 기준 실제 `.exe` 빌드와 Release 게시는 로컬에서 수행하지 않았으며, PyInstaller/PySide6가 설치된
-  Windows 빌드 환경 또는 태그 푸시 CI에서 최종 스모크 검증이 필요하다.
+- 2026-12-28 v0.1.0 기준 Windows CI(`release.yml`)가 onefile `.exe` 빌드, CLI `--version`/`doctor` 스모크, 아티팩트 업로드,
+  태그 푸시 GitHub Release 게시를 검증한다.
 
 ## 재검토 조건
 
-- 실제 Windows 번들 크기/시작 시간이 허용 불가하거나 PySide6 LGPL 의무 대응이 부담되면 GUI 배포 전략(별도 설치형 GUI,
-  Tauri sidecar 등)을 별도 ADR로 재검토한다.
+- onefile 실행 시 임시 압축 해제 오버헤드로 시작 시간/백신 오탐이 허용 불가하거나 PySide6 LGPL 의무 대응이 부담되면
+  GUI 배포 전략(onedir + 설치 프로그램, 별도 설치형 GUI, Tauri sidecar 등)을 별도 ADR로 재검토한다.
 - 실 OCR 엔진을 번들에 포함해야 하는 제품 요구가 생기면 이 ADR을 개정하고 라이선스/용량/모델 배포 정책을 재결정한다.
-- PyInstaller 메이저 버전 변경 또는 아카이브 명명/체크섬 규칙 변경 시 Release 자산 이름과 문서를 동시에 갱신한다.
+- PyInstaller 메이저 버전 변경 또는 실행 파일/아카이브 명명·체크섬 규칙 변경 시 Release 자산 이름과 문서를 동시에 갱신한다.

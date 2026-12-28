@@ -89,31 +89,43 @@ def test_dry_run_main_emits_valid_json_plan_for_each_target(
     assert payload["schema_version"] == "1.0"
     assert payload["dry_run"] is True
     assert payload["target"] == target
-    assert payload["mode"] == "onedir"
+    assert payload["mode"] == "onefile"
     assert payload["platform"] == "windows"
     assert payload["version"] == "0.1.0"
     assert payload["python"] == fake_python
     assert payload["pyinstaller_required"] is True
     assert isinstance(payload["pyinstaller_available"], bool)
+    assert "archive" not in payload
+    assert "output_dirs" not in payload
 
+    target_keys = ["cli" if app == "korscan2sheet" else "gui" for app in expected_apps]
+    expected_stems = [f"korscan2sheet-0.1.0-windows-{key}" for key in target_keys]
     commands = payload["commands"]
-    assert [command["target"] for command in commands] == [
-        "cli" if app == "korscan2sheet" else "gui" for app in expected_apps
+    assert [command["target"] for command in commands] == target_keys
+    assert [command["app_name"] for command in commands] == expected_stems
+    assert payload["artifacts"] == [
+        {
+            "target": key,
+            "path": str(dist_dir / f"{stem}.exe"),
+            "sha256_path": str(dist_dir / f"{stem}.exe.sha256"),
+            "algorithm": "sha256",
+        }
+        for key, stem in zip(target_keys, expected_stems, strict=True)
     ]
-    assert [command["app_name"] for command in commands] == expected_apps
-    assert payload["output_dirs"] == [str(dist_dir / app) for app in expected_apps]
 
-    for command in commands:
+    for command, stem in zip(commands, expected_stems, strict=True):
         argv = command["argv"]
         assert isinstance(argv, list)
         assert all(isinstance(part, str) for part in argv)
         assert command["shell"] is False
         assert command["cwd"] == str(PROJECT_ROOT)
-        assert command["output_dir"] == str(dist_dir / command["app_name"])
+        assert command["output_path"] == str(dist_dir / f"{stem}.exe")
+        assert command["checksum_path"] == str(dist_dir / f"{stem}.exe.sha256")
         assert argv[:4] == [fake_python, "-m", "PyInstaller", "--noconfirm"]
-        assert "--onedir" in argv
+        assert "--onefile" in argv
+        assert "--onedir" not in argv
         assert "--clean" in argv
-        assert argv[argv.index("--name") + 1] == command["app_name"]
+        assert argv[argv.index("--name") + 1] == stem
         assert argv[argv.index("--distpath") + 1] == str(dist_dir)
         assert argv[argv.index("--workpath") + 1] == str(build_dir / command["target"])
         assert argv[argv.index("--paths") + 1] == str(PROJECT_ROOT / "src")
@@ -139,6 +151,55 @@ def test_dry_run_main_emits_valid_json_plan_for_each_target(
             assert "PySide6" not in payload["excluded_modules"]
 
     assert set(HEAVY_MODULES) <= set(payload["excluded_modules"])
+    assert not dist_dir.exists()
+    assert not build_dir.exists()
+
+
+@pytest.mark.parametrize(
+    ("target", "expected_apps"),
+    [
+        ("cli", ["korscan2sheet"]),
+        ("both", ["korscan2sheet", "korscan2sheet-gui"]),
+    ],
+)
+def test_dry_run_onedir_mode_keeps_archive_contract(
+    target: str,
+    expected_apps: list[str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    module = _load_build_module()
+    fake_python = str(tmp_path / "python.exe")
+    dist_dir = tmp_path / "dist"
+    build_dir = tmp_path / "build"
+
+    code = module.main(
+        [
+            "--target",
+            target,
+            "--mode",
+            "onedir",
+            "--dry-run",
+            "--dist-dir",
+            str(dist_dir),
+            "--build-dir",
+            str(build_dir),
+            "--python",
+            fake_python,
+        ]
+    )
+
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["mode"] == "onedir"
+    assert [command["app_name"] for command in payload["commands"]] == expected_apps
+    assert payload["output_dirs"] == [str(dist_dir / app) for app in expected_apps]
+    assert "artifacts" not in payload
+    for command in payload["commands"]:
+        assert command["output_dir"] == str(dist_dir / command["app_name"])
+        assert "--onedir" in command["argv"]
+        assert "--onefile" not in command["argv"]
+
     archive = payload["archive"]
     assert archive["algorithm"] == "sha256"
     assert archive["members"] == expected_apps
@@ -169,6 +230,8 @@ def test_dry_run_does_not_require_pyinstaller(
             [
                 "--target",
                 "cli",
+                "--mode",
+                "onefile",
                 "--dry-run",
                 "--dist-dir",
                 str(tmp_path / "dist"),
@@ -179,6 +242,7 @@ def test_dry_run_does_not_require_pyinstaller(
         == 0
     )
     payload = json.loads(capsys.readouterr().out)
+    assert payload["mode"] == "onefile"
     assert payload["pyinstaller_available"] is False
     assert payload["dry_run"] is True
 
@@ -195,6 +259,41 @@ def test_create_build_plan_rejects_unknown_target(tmp_path: Path) -> None:
     assert exc_info.value.exit_code == 2
 
 
+def test_create_build_plan_rejects_unknown_mode(tmp_path: Path) -> None:
+    module = _load_build_module()
+    with pytest.raises(module.BuildError) as exc_info:
+        module.create_build_plan(
+            "cli",
+            mode="unknown",
+            dist_dir=tmp_path / "dist",
+            build_dir=tmp_path / "build",
+        )
+    assert exc_info.value.code == "E_INVALID_OPTION"
+    assert exc_info.value.exit_code == 2
+
+
+def test_cli_rejects_unknown_mode(tmp_path: Path) -> None:
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT_PATH),
+            "--target",
+            "cli",
+            "--mode",
+            "unknown",
+            "--dry-run",
+        ],
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        shell=False,
+    )
+    assert completed.returncode == 2
+    assert "invalid choice" in completed.stderr
+
+
 def test_cli_dry_run_subprocess_from_repo_root(tmp_path: Path) -> None:
     completed = subprocess.run(
         [
@@ -202,6 +301,8 @@ def test_cli_dry_run_subprocess_from_repo_root(tmp_path: Path) -> None:
             str(SCRIPT_PATH),
             "--target",
             "both",
+            "--mode",
+            "onefile",
             "--dry-run",
             "--dist-dir",
             str(tmp_path / "dist"),
@@ -218,8 +319,13 @@ def test_cli_dry_run_subprocess_from_repo_root(tmp_path: Path) -> None:
     assert completed.returncode == 0, completed.stderr
     payload = json.loads(completed.stdout)
     assert payload["target"] == "both"
+    assert payload["mode"] == "onefile"
     assert [command["target"] for command in payload["commands"]] == ["cli", "gui"]
     assert all(command["shell"] is False for command in payload["commands"])
+    assert [Path(artifact["path"]).name for artifact in payload["artifacts"]] == [
+        "korscan2sheet-0.1.0-windows-cli.exe",
+        "korscan2sheet-0.1.0-windows-gui.exe",
+    ]
     assert not (tmp_path / "dist").exists()
     assert not (tmp_path / "build").exists()
 
@@ -240,9 +346,9 @@ def test_compute_sha256_matches_hashlib_and_supports_chunking(tmp_path: Path) ->
 
 def test_write_sha256_file_creates_sha256sum_compatible_file(tmp_path: Path) -> None:
     module = _load_build_module()
-    artifact = tmp_path / "korscan2sheet-0.1.0-windows-cli.zip"
-    artifact.write_bytes(b"zip-bytes")
-    digest = hashlib.sha256(b"zip-bytes").hexdigest()
+    artifact = tmp_path / "korscan2sheet-0.1.0-windows-cli.exe"
+    artifact.write_bytes(b"exe-bytes")
+    digest = hashlib.sha256(b"exe-bytes").hexdigest()
 
     checksum_path = module.write_sha256_file(artifact)
 
@@ -255,7 +361,7 @@ def test_write_sha256_file_creates_sha256sum_compatible_file(tmp_path: Path) -> 
     assert custom_path.read_text(encoding="utf-8") == f"{digest}  {artifact.name}\n"
 
     with pytest.raises(module.BuildError) as exc_info:
-        module.write_sha256_file(tmp_path / "missing.zip")
+        module.write_sha256_file(tmp_path / "missing.exe")
     assert exc_info.value.code == "E_INPUT_NOT_FOUND"
     assert exc_info.value.exit_code == 2
 
@@ -318,7 +424,7 @@ def test_execute_build_refuses_without_pyinstaller(
     assert exc_info.value.exit_code == 4
 
 
-def test_execute_build_runs_list_commands_without_shell_and_writes_archive(
+def test_execute_build_onefile_runs_list_commands_without_shell_and_writes_checksums(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -326,6 +432,101 @@ def test_execute_build_runs_list_commands_without_shell_and_writes_archive(
     dist_dir = tmp_path / "dist"
     plan = module.create_build_plan(
         "both",
+        mode="onefile",
+        dist_dir=dist_dir,
+        build_dir=tmp_path / "build",
+        python_executable="C:/fake/python.exe",
+    )
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: object())
+
+    commands_by_argv = {tuple(command["argv"]): command for command in plan["commands"]}
+    calls: list[dict[str, Any]] = []
+
+    def fake_run(argv: list[str], **kwargs: object) -> SimpleNamespace:
+        calls.append({"argv": argv, **kwargs})
+        command = commands_by_argv[tuple(argv)]
+        output_path = Path(command["output_path"])
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(f"exe-{command['target']}".encode())
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+
+    result = module.execute_build(plan)
+
+    assert result["ok"] is True
+    assert result["dry_run"] is False
+    assert result["mode"] == "onefile"
+    assert result["target"] == "both"
+    assert "archive" not in result
+    assert len(calls) == 2
+    for call, command in zip(calls, plan["commands"], strict=True):
+        assert call["argv"] == command["argv"]
+        assert isinstance(call["argv"], list)
+        assert "--onefile" in call["argv"]
+        assert call["shell"] is False
+        assert call["cwd"] == command["cwd"]
+        assert call["check"] is False
+
+    artifacts = result["artifacts"]
+    assert [artifact["target"] for artifact in artifacts] == ["cli", "gui"]
+    for artifact in artifacts:
+        exe_path = Path(artifact["path"])
+        checksum_path = Path(artifact["checksum_file"])
+        assert exe_path.is_file()
+        assert exe_path.parent == dist_dir
+        assert checksum_path == exe_path.with_name(f"{exe_path.name}.sha256")
+        assert checksum_path.is_file()
+        assert artifact["sha256"] == module.compute_sha256(exe_path)
+        assert checksum_path.read_text(encoding="utf-8") == (
+            f"{artifact['sha256']}  {exe_path.name}\n"
+        )
+    assert sorted(path.name for path in dist_dir.glob("*.exe")) == [
+        "korscan2sheet-0.1.0-windows-cli.exe",
+        "korscan2sheet-0.1.0-windows-gui.exe",
+    ]
+    assert sorted(path.name for path in dist_dir.glob("*.exe.sha256")) == [
+        "korscan2sheet-0.1.0-windows-cli.exe.sha256",
+        "korscan2sheet-0.1.0-windows-gui.exe.sha256",
+    ]
+    assert list(dist_dir.glob("*.zip")) == []
+
+
+def test_execute_build_onefile_fails_when_executable_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _load_build_module()
+    dist_dir = tmp_path / "dist"
+    plan = module.create_build_plan(
+        "cli",
+        mode="onefile",
+        dist_dir=dist_dir,
+        build_dir=tmp_path / "build",
+    )
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda argv, **kwargs: SimpleNamespace(returncode=0),
+    )
+
+    with pytest.raises(module.BuildError) as exc_info:
+        module.execute_build(plan)
+    assert exc_info.value.code == "E_BUILD_FAILED"
+    assert exc_info.value.exit_code == 1
+    assert not list(dist_dir.glob("*.sha256"))
+
+
+def test_execute_build_onedir_runs_list_commands_without_shell_and_writes_archive(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _load_build_module()
+    dist_dir = tmp_path / "dist"
+    plan = module.create_build_plan(
+        "both",
+        mode="onedir",
         dist_dir=dist_dir,
         build_dir=tmp_path / "build",
         python_executable="C:/fake/python.exe",
@@ -349,11 +550,13 @@ def test_execute_build_runs_list_commands_without_shell_and_writes_archive(
 
     assert result["ok"] is True
     assert result["dry_run"] is False
+    assert result["mode"] == "onedir"
     assert result["target"] == "both"
     assert len(calls) == 2
     for call, command in zip(calls, plan["commands"], strict=True):
         assert call["argv"] == command["argv"]
         assert isinstance(call["argv"], list)
+        assert "--onedir" in call["argv"]
         assert call["shell"] is False
         assert call["cwd"] == command["cwd"]
         assert call["check"] is False
@@ -391,4 +594,5 @@ def test_execute_build_propagates_pyinstaller_failure(
         module.execute_build(plan)
     assert exc_info.value.code == "E_BUILD_FAILED"
     assert exc_info.value.exit_code == 1
+    assert not list(dist_dir.glob("*.exe"))
     assert not list(dist_dir.glob("*.zip"))

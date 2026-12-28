@@ -1,8 +1,10 @@
-"""Slim Windows one-dir build script for KorScan2Sheet (M6).
+"""Slim Windows onefile/one-dir build script for KorScan2Sheet (M6).
 
-The script never bundles OCR model weights or heavy OCR SDKs. PyInstaller is an
-optional packaging tool; `--dry-run` produces the exact command plan as JSON
-without requiring PyInstaller to be installed.
+The default `onefile` mode produces a single downloadable `.exe` per target with
+a matching `.sha256` file. `onedir` remains available as a legacy folder + `.zip`
+build mode. The script never bundles OCR model weights or heavy OCR SDKs.
+PyInstaller is an optional packaging tool; `--dry-run` produces the exact command
+plan as JSON without requiring PyInstaller to be installed.
 """
 
 from __future__ import annotations
@@ -22,6 +24,8 @@ from typing import Any, Final
 
 __all__ = [
     "ARCHIVE_SHA256_ALGORITHM",
+    "BUILD_MODES",
+    "DEFAULT_BUILD_MODE",
     "HEAVY_EXCLUDED_MODULES",
     "BuildError",
     "TargetSpec",
@@ -39,6 +43,8 @@ DEFAULT_DIST_DIR_NAME: Final = "dist"
 DEFAULT_BUILD_DIR_NAME: Final = "pyinstaller"
 HASH_CHUNK_SIZE: Final = 1024 * 1024
 ARCHIVE_SHA256_ALGORITHM: Final = "sha256"
+BUILD_MODES: Final[tuple[str, ...]] = ("onefile", "onedir")
+DEFAULT_BUILD_MODE: Final = "onefile"
 
 # Optional OCR SDKs / model runtimes are deliberately excluded from the slim bundle.
 # Models are downloaded explicitly at runtime through `models download`.
@@ -138,9 +144,21 @@ def _dedupe(items: Sequence[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(items))
 
 
+def _resolve_mode(mode: str) -> str:
+    if mode not in BUILD_MODES:
+        raise BuildError(f"Unsupported build mode: {mode}", code="E_INVALID_OPTION", exit_code=2)
+    return mode
+
+
+def _onefile_artifact_stem(version: str, target_key: str) -> str:
+    return f"korscan2sheet-{version}-windows-{target_key}"
+
+
 def _pyinstaller_command(
     spec: TargetSpec,
     *,
+    mode: str,
+    exe_name: str,
     python_executable: str,
     project_root: Path,
     dist_dir: Path,
@@ -155,9 +173,9 @@ def _pyinstaller_command(
         "PyInstaller",
         "--noconfirm",
         "--clean",
-        "--onedir",
+        "--onefile" if mode == "onefile" else "--onedir",
         "--name",
-        spec.app_name,
+        exe_name,
         "--distpath",
         str(dist_dir),
         "--workpath",
@@ -181,12 +199,14 @@ def _pyinstaller_command(
 def create_build_plan(
     target: str = "both",
     *,
+    mode: str = DEFAULT_BUILD_MODE,
     project_root: str | Path | None = None,
     python_executable: str | None = None,
     dist_dir: str | Path | None = None,
     build_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Build a deterministic JSON-serializable PyInstaller command plan."""
+    resolved_mode = _resolve_mode(mode)
     root = PROJECT_ROOT if project_root is None else Path(project_root).resolve()
     python = sys.executable if python_executable is None else python_executable
     dist = (
@@ -202,6 +222,7 @@ def create_build_plan(
 
     commands: list[dict[str, Any]] = []
     output_dirs: list[str] = []
+    artifacts: list[dict[str, str]] = []
     for spec in specs:
         excluded = _dedupe(
             (
@@ -210,8 +231,48 @@ def create_build_plan(
                 *(CLI_EXCLUDED_MODULES if spec.key == "cli" else ()),
             )
         )
+        if resolved_mode == "onefile":
+            stem = _onefile_artifact_stem(version, spec.key)
+            exe_path = dist / f"{stem}.exe"
+            checksum_path = exe_path.with_name(f"{exe_path.name}.{ARCHIVE_SHA256_ALGORITHM}")
+            argv = _pyinstaller_command(
+                spec,
+                mode=resolved_mode,
+                exe_name=stem,
+                python_executable=python,
+                project_root=root,
+                dist_dir=dist,
+                build_dir=build,
+                excluded_modules=excluded,
+            )
+            commands.append(
+                {
+                    "target": spec.key,
+                    "entrypoint": str(root / spec.script),
+                    "app_name": stem,
+                    "windowed": spec.windowed,
+                    "argv": argv,
+                    "shell": False,
+                    "cwd": str(root),
+                    "output_path": str(exe_path),
+                    "checksum_path": str(checksum_path),
+                    "excluded_modules": list(excluded),
+                }
+            )
+            artifacts.append(
+                {
+                    "target": spec.key,
+                    "path": str(exe_path),
+                    "sha256_path": str(checksum_path),
+                    "algorithm": ARCHIVE_SHA256_ALGORITHM,
+                }
+            )
+            continue
+
         argv = _pyinstaller_command(
             spec,
+            mode=resolved_mode,
+            exe_name=spec.app_name,
             python_executable=python,
             project_root=root,
             dist_dir=dist,
@@ -233,29 +294,33 @@ def create_build_plan(
         )
         output_dirs.append(str(dist / spec.app_name))
 
-    archive_path = dist / f"korscan2sheet-{version}-windows-{target}.zip"
-    checksum_path = archive_path.with_name(f"{archive_path.name}.{ARCHIVE_SHA256_ALGORITHM}")
-    return {
+    plan: dict[str, Any] = {
         "schema_version": "1.0",
         "dry_run": True,
         "target": target,
-        "mode": "onedir",
+        "mode": resolved_mode,
         "platform": "windows",
         "version": version,
         "project_root": str(root),
         "python": python,
         "excluded_modules": list(_dedupe((*HEAVY_EXCLUDED_MODULES, *COMMON_EXCLUDED_MODULES))),
         "commands": commands,
-        "output_dirs": output_dirs,
-        "archive": {
+        "pyinstaller_required": True,
+        "pyinstaller_available": importlib.util.find_spec("PyInstaller") is not None,
+    }
+    if resolved_mode == "onefile":
+        plan["artifacts"] = artifacts
+    else:
+        archive_path = dist / f"korscan2sheet-{version}-windows-{target}.zip"
+        checksum_path = archive_path.with_name(f"{archive_path.name}.{ARCHIVE_SHA256_ALGORITHM}")
+        plan["output_dirs"] = output_dirs
+        plan["archive"] = {
             "path": str(archive_path),
             "sha256_path": str(checksum_path),
             "algorithm": ARCHIVE_SHA256_ALGORITHM,
             "members": [spec.app_name for spec in specs],
-        },
-        "pyinstaller_required": True,
-        "pyinstaller_available": importlib.util.find_spec("PyInstaller") is not None,
-    }
+        }
+    return plan
 
 
 def compute_sha256(path: str | Path, *, chunk_size: int = HASH_CHUNK_SIZE) -> str:
@@ -321,7 +386,7 @@ def create_archive(
 
 
 def execute_build(plan: dict[str, Any]) -> dict[str, Any]:
-    """Run the planned PyInstaller commands, then create archive and SHA-256 file."""
+    """Run the planned PyInstaller commands, then write SHA-256 sidecar files."""
     if importlib.util.find_spec("PyInstaller") is None:
         raise BuildError(
             "PyInstaller is not installed. Install it only for packaging builds: "
@@ -342,6 +407,37 @@ def execute_build(plan: dict[str, Any]) -> dict[str, Any]:
                 f"with exit code {completed.returncode}"
             )
 
+    mode = str(plan.get("mode", "onedir"))
+    if mode == "onefile":
+        artifacts = plan.get("artifacts")
+        if not isinstance(artifacts, list) or not artifacts:
+            raise BuildError("Build plan is missing onefile artifact paths")
+        results: list[dict[str, str]] = []
+        for artifact in artifacts:
+            exe_path = Path(str(artifact["path"]))
+            if not exe_path.is_file():
+                raise BuildError(
+                    f"Built executable not found: {exe_path}",
+                    code="E_BUILD_FAILED",
+                    exit_code=1,
+                )
+            checksum_path = write_sha256_file(exe_path, artifact.get("sha256_path"))
+            results.append(
+                {
+                    "target": str(artifact.get("target")),
+                    "path": str(exe_path),
+                    "sha256": compute_sha256(exe_path),
+                    "checksum_file": str(checksum_path),
+                }
+            )
+        return {
+            "ok": True,
+            "dry_run": False,
+            "target": plan.get("target"),
+            "mode": "onefile",
+            "artifacts": results,
+        }
+
     archive_info = plan.get("archive")
     if not isinstance(archive_info, dict) or not archive_info.get("path"):
         raise BuildError("Build plan is missing archive output path")
@@ -352,6 +448,7 @@ def execute_build(plan: dict[str, Any]) -> dict[str, Any]:
         "ok": True,
         "dry_run": False,
         "target": plan.get("target"),
+        "mode": mode,
         "archive": str(created),
         "sha256": compute_sha256(created),
         "checksum_file": str(checksum_path),
@@ -361,13 +458,19 @@ def execute_build(plan: dict[str, Any]) -> dict[str, Any]:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Build slim Windows one-dir bundles for KorScan2Sheet",
+        description="Build slim Windows executables for KorScan2Sheet",
     )
     parser.add_argument(
         "--target",
         choices=("cli", "gui", "both"),
         default="both",
         help="Bundle target: cli, gui, or both (default: both)",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=BUILD_MODES,
+        default=DEFAULT_BUILD_MODE,
+        help="Build mode: onefile (single .exe, default) or onedir (legacy folder + .zip)",
     )
     parser.add_argument(
         "--dry-run",
@@ -398,6 +501,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         plan = create_build_plan(
             args.target,
+            mode=args.mode,
             python_executable=args.python,
             dist_dir=args.dist_dir,
             build_dir=args.build_dir,

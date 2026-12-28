@@ -5,13 +5,13 @@
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20POSIX-0078D6)
 ![Offline](https://img.shields.io/badge/Offline-network%20blocked%20by%20default-success)
-![Tests](https://img.shields.io/badge/tests-312%20passed%2C%203%20skipped-brightgreen)
+![Tests](https://img.shields.io/badge/tests-318%20passed%2C%203%20skipped-brightgreen)
 ![Version](https://img.shields.io/badge/release-v0.1.0%20ready-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-> **상태 요약 (v0.1.0 릴리스 준비):** M0~M6 구현 완료 · 테스트 `312 passed, 3 skipped` ·
-> `ruff check`/`ruff format --check`/`mypy src`/`scripts/check_offline.py`/`build_windows.py --dry-run` 통과.
-> 실제 PyInstaller `.exe` 빌드와 GitHub Release 게시는 CI/태그 푸시 환경에서 최종 검증 예정입니다.
+> **상태 요약 (v0.1.0 릴리스 준비):** M0~M6 구현 완료 · 테스트 `318 passed, 3 skipped` ·
+> `ruff check`/`ruff format --check`/`mypy src`/`scripts/check_offline.py`/`build_windows.py --target both --mode onefile --dry-run` 통과.
+> 실제 PyInstaller `.exe` 빌드와 GitHub Release 게시는 `release.yml` CI에서 검증됩니다.
 
 외부 서버 업로드나 기본 경로의 네트워크 호출 없이 동작하며, 선택적 PySide6 데스크톱 GUI와
 실제 개인정보 대신 가상 데이터로 만든 합성 한국어 문서 벤치마크를 제공합니다.
@@ -35,9 +35,10 @@
 - **M5 PySide6 얇은 데스크톱 GUI(선택 extra `gui`):** 파일/폴더 드래그&드롭 대기열, 출력 폴더/포맷/엔진/
   전처리/옵션 선택, `QThread` 백그라운드 변환·진행률·실시간 로그·취소, 출력 폴더 열기, `doctor` 탭.
   PySide6 없이도 동작하는 순수 Python 워커 컨트롤러(`gui/worker.py`)와 지연 import Qt 래퍼를 분리했습니다.
-- **M6 Windows 슬림 패키징/릴리즈:** PyInstaller one-dir 빌드 스크립트(`scripts/build_windows.py`,
-  `--target cli|gui|both`, `--dry-run` JSON 계획, `.zip`/`.sha256` 생성, 무거운 OCR SDK·모델 제외),
-  `v*` 태그/수동 실행 Release 워크플로(`.github/workflows/release.yml`), 서드파티 라이선스 고지
+- **M6 Windows 슬림 패키징/릴리즈:** PyInstaller onefile 단일 `.exe` 빌드 스크립트(`scripts/build_windows.py`,
+  `--target cli|gui|both`, `--mode onefile|onedir`, `--dry-run` JSON 계획, `.exe`/`.exe.sha256` 생성,
+  무거운 OCR SDK·모델 제외; `onedir`은 레거시 `.zip` 모드로 유지), `v*` 태그/수동 실행 Release 워크플로
+  (`.github/workflows/release.yml`, CLI `.exe` `--version`/`doctor` 스모크 테스트 포함), 서드파티 라이선스 고지
   (`THIRD_PARTY_NOTICES.md`), 빌드 산출물/모델 가중치 `.gitignore` 보강.
 
 ## 아키텍처: Core–Adapter–Renderer 단방향 3계층
@@ -185,18 +186,25 @@ JSON으로 출력하고 종료 코드 `0`으로 끝납니다.
 
 ```bash
 # 1) 빌드 계획만 오프라인으로 확인 (PyInstaller 불필요)
-python scripts/build_windows.py --target cli --dry-run
-python scripts/build_windows.py --target gui --dry-run
-python scripts/build_windows.py --target both --dry-run
+python scripts/build_windows.py --target cli --mode onefile --dry-run
+python scripts/build_windows.py --target gui --mode onefile --dry-run
+python scripts/build_windows.py --target both --mode onefile --dry-run
 
-# 2) 실제 Windows 슬림 one-dir 빌드 (PyInstaller를 별도로 설치한 빌드 환경에서만 실행)
+# 2) 실제 Windows 단일 .exe(onefile) 빌드 (PyInstaller를 별도로 설치한 빌드 환경에서만 실행)
 python -m pip install "pyinstaller>=6.0,<7"
-python scripts/build_windows.py --target both
+python scripts/build_windows.py --target both --mode onefile
+
+# (레거시) 폴더 + zip 번들이 필요할 때만 onedir 모드 사용
+python scripts/build_windows.py --target both --mode onedir
 ```
 
 - `--target`: `cli`(`korscan2sheet`, 콘솔) / `gui`(`korscan2sheet-gui`, 윈도우드; PySide6 설치 필요) / `both`(기본값).
-- 산출물: `dist/korscan2sheet/`, `dist/korscan2sheet-gui/`, 아카이브
-  `dist/korscan2sheet-<version>-windows-<target>.zip` 및 체크섬 `.zip.sha256`(`<digest>  <filename>` 형식).
+- `--mode`: `onefile`(기본값, 타깃별 단일 `.exe`) / `onedir`(레거시 폴더 + `.zip`).
+- 산출물(`onefile`): `dist/korscan2sheet-<version>-windows-cli.exe`, `dist/korscan2sheet-<version>-windows-gui.exe`
+  및 각 체크섬 `dist/korscan2sheet-<version>-windows-<target>.exe.sha256`(`<digest>  <filename>` 형식).
+  압축 해제나 Python 설치 없이 GitHub Releases에서 `.exe`를 내려받아 바로 실행할 수 있습니다.
+- 산출물(`onedir`, 레거시): `dist/korscan2sheet/`, `dist/korscan2sheet-gui/`, 아카이브
+  `dist/korscan2sheet-<version>-windows-<target>.zip` 및 체크섬 `.zip.sha256`.
   `build/`는 PyInstaller 작업/스펙 디렉터리로 사용되며, `build/`·`dist/`·`*.spec`·`*.exe`·모델 가중치
   확장자(`*.pt`, `*.pth`, `*.onnx`, `*.bin`, `*.gguf` 등)는 `.gitignore`로 제외됩니다.
 - 슬림 번들 원칙: `paddleocr`/`paddlepaddle`, `pytesseract`, `docling`, `torch`, `transformers`,
@@ -206,8 +214,10 @@ python scripts/build_windows.py --target both
   `subprocess.run(..., shell=False)`로만 수행합니다.
 - **Release CI** (`.github/workflows/release.yml`): `v*` 태그 푸시 또는 `workflow_dispatch`로 트리거되며,
   `windows-latest`/Python 3.11에서 `ruff check`, `mypy src`, `pytest`, 오프라인 가드 통과 후
-  `--target both` 슬림 빌드를 수행해 `.zip`/`.sha256`을 아티팩트와 GitHub Release(`contents: write`)에 첨부합니다.
-  수동 실행(`workflow_dispatch`)은 아티팩트 업로드까지만 수행하고 GitHub Release 게시는 태그 푸시에서만 동작합니다.
+  `--target both --mode onefile` 빌드를 수행합니다. 빌드 직후 `dist/korscan2sheet-*-windows-cli.exe --version`과
+  `doctor` 스모크 테스트로 실제 `.exe` 기동을 검증하고, `.exe`/`.exe.sha256`을 아티팩트와 GitHub Release
+  (`contents: write`)에 첨부합니다. 수동 실행(`workflow_dispatch`)은 아티팩트 업로드까지만 수행하고
+  GitHub Release 게시는 태그 푸시에서만 동작합니다.
 - **라이선스 고지:** 필수/선택 의존성의 용도와 라이선스 요약 및 재배포 체크리스트는
   [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)를 참조하세요. 실제 번들링/외부 재배포 전에는
   포함된 정확한 버전의 공식 라이선스 전문을 재확인해 동봉해야 하며, `PySide6`(LGPL-3.0) 포함 GUI 번들은
@@ -255,14 +265,14 @@ python -m ruff format --check .
 python -m mypy src
 python -m pytest -q
 python scripts/check_offline.py
-python scripts/build_windows.py --target cli --dry-run
+python scripts/build_windows.py --target both --mode onefile --dry-run
 ```
 
-- 최종 확인 결과: `312 passed, 3 skipped` (skip 3건은 실제 `pytesseract`/`paddleocr` SDK 미설치 환경의 `@pytest.mark.ocr_engine` 스모크 테스트 2건과 `PySide6` 미설치 환경의 `@pytest.mark.gui` 위젯 스모크 테스트 1건)
+- 최종 확인 결과: `318 passed, 3 skipped` (skip 3건은 실제 `pytesseract`/`paddleocr` SDK 미설치 환경의 `@pytest.mark.ocr_engine` 스모크 테스트 2건과 `PySide6` 미설치 환경의 `@pytest.mark.gui` 위젯 스모크 테스트 1건)
 - `ruff check`, `ruff format --check`, `mypy src`(46개 소스 파일) 통과
 - 오프라인 가드 `scripts/check_offline.py` 통과
-- `scripts/build_windows.py --target cli --dry-run` JSON 계획 출력 및 exit 0 확인
-- 실제 PyInstaller `.exe` 빌드/Release 게시는 PyInstaller 설치 및 CI 태그 푸시 환경에서 수행되며, 로컬 기본 검증에는 포함하지 않습니다.
+- `scripts/build_windows.py --target both --mode onefile --dry-run` JSON 계획 출력 및 exit 0 확인
+- 실제 PyInstaller `.exe` 빌드와 CLI `.exe` 스모크(`--version`/`doctor`)는 `release.yml` CI에서 수행되며, 로컬 기본 검증에는 포함하지 않습니다.
 
 ## 라이선스
 

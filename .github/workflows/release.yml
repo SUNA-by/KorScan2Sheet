@@ -14,6 +14,7 @@ jobs:
     runs-on: windows-latest
     env:
       QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -46,18 +47,47 @@ jobs:
         run: python scripts/check_offline.py
 
       - name: Verify slim build plan (dry-run)
-        run: python scripts/build_windows.py --target both --dry-run
+        run: python scripts/build_windows.py --target both --mode onefile --dry-run
 
-      - name: Build slim Windows bundles
-        run: python scripts/build_windows.py --target both
+      - name: Build slim Windows executables
+        run: python scripts/build_windows.py --target both --mode onefile
+
+      - name: Smoke test CLI executable
+        shell: pwsh
+        run: |
+          $exes = @(Get-ChildItem -Path dist -Filter "korscan2sheet-*-windows-cli.exe" -File)
+          if ($exes.Count -ne 1) {
+            throw "Expected exactly one CLI executable in dist, found $($exes.Count)"
+          }
+          $exe = $exes[0].FullName
+
+          $expectedVersion = (python -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])").Trim()
+          $reportedVersion = (& $exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "CLI --version failed with exit code $LASTEXITCODE"
+          }
+          if ($reportedVersion -ne $expectedVersion) {
+            throw "CLI --version reported '$reportedVersion', expected '$expectedVersion'"
+          }
+          Write-Output "CLI --version: $reportedVersion"
+
+          $doctorOutput = (& $exe doctor | Out-String)
+          if ($LASTEXITCODE -ne 0) {
+            throw "CLI doctor failed with exit code $LASTEXITCODE"
+          }
+          $doctor = $doctorOutput | ConvertFrom-Json
+          if (-not $doctor.python -or -not $doctor.engines) {
+            throw "CLI doctor output is missing expected fields"
+          }
+          Write-Output "CLI doctor ok: python=$($doctor.python) engines=$(@($doctor.engines).Count)"
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: korscan2sheet-windows-slim-${{ github.run_id }}
+          name: korscan2sheet-windows-onefile-${{ github.run_id }}
           path: |
-            dist/*.zip
-            dist/*.zip.sha256
+            dist/*.exe
+            dist/*.exe.sha256
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -65,7 +95,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/*.zip
-            dist/*.zip.sha256
+            dist/*.exe
+            dist/*.exe.sha256
           generate_release_notes: true
           fail_on_unmatched_files: true
