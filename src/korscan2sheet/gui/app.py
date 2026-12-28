@@ -113,7 +113,7 @@ def _load_main_window_class() -> Any:
         def __init__(self, parent: Any = None) -> None:
             super().__init__(parent)
             self.setAcceptDrops(True)
-            self.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+            self.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
             self.setMinimumHeight(120)
             self.setToolTip("파일 또는 폴더를 드래그&드롭하세요")
 
