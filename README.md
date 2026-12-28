@@ -158,7 +158,7 @@ python -m korscan2sheet bench --out bench_out --engine mock --seed 42 \
 
 주요 `convert`/`batch` 옵션: `--format xlsx|csv|docx|ir|both`, `--engine`, `--pages 1-3,5`,
 `--preprocess none|fast|scan_clean|heavy_stamp`, `--suppress-stamp`, `--allow-fallback`, `--strict`,
-`--safe-formulas`(기본 ON), `--sheet-mode per_table|per_page|single`(`convert`).
+`--safe-formulas`(기본 ON), `--sheet-mode per_page|per_table|single`(기본 `per_page`, `convert`/`batch` 공통).
 `bench` 옵션: `--out`, `--engine`, `--seed`, `--templates`, `--presets`, `--baseline`, `--fail-on-regression`.
 
 ### 데스크톱 GUI (선택 extra `gui`)
@@ -234,6 +234,8 @@ python scripts/build_windows.py --target both --mode onedir
 
 - `--format both`는 `.xlsx` + `.csv` + `.ir.json`을 함께 생성합니다.
 - XLSX는 병합 셀 충돌 검증, 시트명 정리(금지문자 치환/31자 절삭/중복 접미사), 수식 인젝션 방어를 적용합니다.
+  기본 `--sheet-mode per_page`는 같은 페이지의 여러 표와 텍스트를 위아래 시각 순서대로 단일 시트(`Page 1` 등)에
+  1개 빈 행 간격으로 배치합니다. 표별 분리(`per_table`)와 전체 단일 시트(`single`)도 선택할 수 있습니다.
 - 기본 `mock` 엔진은 하네스/테스트용 결정론적 고정 출력이며 실제 OCR 인식 품질을 제공하지 않습니다.
   실제 OCR은 `tesseract`/`paddle` 선택적 extra와 해당 SDK 설치가 필요합니다.
 

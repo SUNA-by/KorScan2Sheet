@@ -50,8 +50,8 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument(
         "--sheet-mode",
         choices=("per_table", "per_page", "single"),
-        default="per_table",
-        help="XLSX sheet layout (default: per_table)",
+        default="per_page",
+        help="XLSX sheet layout (default: per_page)",
     )
     convert.add_argument(
         "--pages",
@@ -127,6 +127,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--engine",
         default="mock",
         help="OCR engine name (default: mock)",
+    )
+    batch.add_argument(
+        "--sheet-mode",
+        choices=("per_table", "per_page", "single"),
+        default="per_page",
+        help="XLSX sheet layout (default: per_page)",
     )
     batch.add_argument(
         "--pages",
@@ -336,6 +342,7 @@ def _run_batch(args: argparse.Namespace) -> int:
         config = RunConfig.from_mapping(
             {
                 "engine": args.engine,
+                "sheet_mode": args.sheet_mode,
                 "pages": args.pages,
                 "preprocess": args.preprocess,
                 "suppress_stamp": bool(args.suppress_stamp),

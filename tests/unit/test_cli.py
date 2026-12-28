@@ -133,6 +133,8 @@ def test_cli_no_safe_formulas_and_xlsx_out_path(
             str(out_file),
             "--format",
             "xlsx",
+            "--sheet-mode",
+            "per_table",
             "--no-safe-formulas",
         ]
     )
@@ -144,3 +146,24 @@ def test_cli_no_safe_formulas_and_xlsx_out_path(
     ws = load_workbook(out_file)["거래명세-01"]
     assert ws["D1"].value == "=SUM(A1:A2)"
     assert ws["D1"].data_type == "f"
+
+
+def test_cli_convert_defaults_to_per_page_sheet_mode(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    input_path = _write_input(tmp_path)
+    out_file = tmp_path / "per_page.xlsx"
+    code = main(
+        [
+            "convert",
+            str(input_path),
+            "--out",
+            str(out_file),
+            "--format",
+            "xlsx",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    assert json.loads(captured.out)["outputs"] == ["per_page.xlsx"]
+    assert load_workbook(out_file).sheetnames == ["Page 1"]

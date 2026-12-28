@@ -13,7 +13,7 @@ def test_run_config_defaults() -> None:
     assert cfg.engine == "mock"
     assert cfg.dpi == 300
     assert cfg.safe_formulas is True
-    assert cfg.sheet_mode == "per_table"
+    assert cfg.sheet_mode == "per_page"
 
 
 def test_run_config_validation_error() -> None:

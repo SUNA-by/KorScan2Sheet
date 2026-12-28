@@ -91,7 +91,7 @@ def test_dry_run_main_emits_valid_json_plan_for_each_target(
     assert payload["target"] == target
     assert payload["mode"] == "onefile"
     assert payload["platform"] == "windows"
-    assert payload["version"] == "0.1.0"
+    assert payload["version"] == "0.1.1"
     assert payload["python"] == fake_python
     assert payload["pyinstaller_required"] is True
     assert isinstance(payload["pyinstaller_available"], bool)
@@ -99,7 +99,7 @@ def test_dry_run_main_emits_valid_json_plan_for_each_target(
     assert "output_dirs" not in payload
 
     target_keys = ["cli" if app == "korscan2sheet" else "gui" for app in expected_apps]
-    expected_stems = [f"korscan2sheet-0.1.0-windows-{key}" for key in target_keys]
+    expected_stems = [f"korscan2sheet-0.1.1-windows-{key}" for key in target_keys]
     commands = payload["commands"]
     assert [command["target"] for command in commands] == target_keys
     assert [command["app_name"] for command in commands] == expected_stems
@@ -203,9 +203,9 @@ def test_dry_run_onedir_mode_keeps_archive_contract(
     archive = payload["archive"]
     assert archive["algorithm"] == "sha256"
     assert archive["members"] == expected_apps
-    assert Path(archive["path"]).name == f"korscan2sheet-0.1.0-windows-{target}.zip"
+    assert Path(archive["path"]).name == f"korscan2sheet-0.1.1-windows-{target}.zip"
     assert Path(archive["path"]).parent == dist_dir
-    assert Path(archive["sha256_path"]).name == f"korscan2sheet-0.1.0-windows-{target}.zip.sha256"
+    assert Path(archive["sha256_path"]).name == f"korscan2sheet-0.1.1-windows-{target}.zip.sha256"
     assert not dist_dir.exists()
     assert not build_dir.exists()
 
@@ -323,8 +323,8 @@ def test_cli_dry_run_subprocess_from_repo_root(tmp_path: Path) -> None:
     assert [command["target"] for command in payload["commands"]] == ["cli", "gui"]
     assert all(command["shell"] is False for command in payload["commands"])
     assert [Path(artifact["path"]).name for artifact in payload["artifacts"]] == [
-        "korscan2sheet-0.1.0-windows-cli.exe",
-        "korscan2sheet-0.1.0-windows-gui.exe",
+        "korscan2sheet-0.1.1-windows-cli.exe",
+        "korscan2sheet-0.1.1-windows-gui.exe",
     ]
     assert not (tmp_path / "dist").exists()
     assert not (tmp_path / "build").exists()
@@ -346,7 +346,7 @@ def test_compute_sha256_matches_hashlib_and_supports_chunking(tmp_path: Path) ->
 
 def test_write_sha256_file_creates_sha256sum_compatible_file(tmp_path: Path) -> None:
     module = _load_build_module()
-    artifact = tmp_path / "korscan2sheet-0.1.0-windows-cli.exe"
+    artifact = tmp_path / "korscan2sheet-0.1.1-windows-cli.exe"
     artifact.write_bytes(b"exe-bytes")
     digest = hashlib.sha256(b"exe-bytes").hexdigest()
 
@@ -376,7 +376,7 @@ def test_create_archive_and_checksum_for_onedir_outputs(tmp_path: Path) -> None:
     (cli_dir / "_internal" / "data.txt").write_text("cli-data", encoding="utf-8")
     (gui_dir / "korscan2sheet-gui.exe").write_bytes(b"gui-exe")
 
-    archive_path = tmp_path / "dist" / "korscan2sheet-0.1.0-windows-both.zip"
+    archive_path = tmp_path / "dist" / "korscan2sheet-0.1.1-windows-both.zip"
     created = module.create_archive([cli_dir, gui_dir], archive_path)
 
     assert created == archive_path
@@ -482,12 +482,12 @@ def test_execute_build_onefile_runs_list_commands_without_shell_and_writes_check
             f"{artifact['sha256']}  {exe_path.name}\n"
         )
     assert sorted(path.name for path in dist_dir.glob("*.exe")) == [
-        "korscan2sheet-0.1.0-windows-cli.exe",
-        "korscan2sheet-0.1.0-windows-gui.exe",
+        "korscan2sheet-0.1.1-windows-cli.exe",
+        "korscan2sheet-0.1.1-windows-gui.exe",
     ]
     assert sorted(path.name for path in dist_dir.glob("*.exe.sha256")) == [
-        "korscan2sheet-0.1.0-windows-cli.exe.sha256",
-        "korscan2sheet-0.1.0-windows-gui.exe.sha256",
+        "korscan2sheet-0.1.1-windows-cli.exe.sha256",
+        "korscan2sheet-0.1.1-windows-gui.exe.sha256",
     ]
     assert list(dist_dir.glob("*.zip")) == []
 

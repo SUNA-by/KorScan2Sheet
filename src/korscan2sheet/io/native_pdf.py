@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pypdfium2 as pdfium
@@ -22,11 +23,22 @@ W_NATIVE_PDF_FALLBACK = "W_NATIVE_PDF_FALLBACK"
 _LINE_CENTER_TOLERANCE_RATIO = 0.5
 _MIN_LINE_TOLERANCE_PT = 2.0
 _MIN_COLUMN_GAP_PT = 6.0
-_COLUMN_GAP_FONT_RATIO = 1.8
+_COLUMN_GAP_FONT_RATIO = 1.2
+_WORD_GAP_FONT_RATIO = 0.32
+_MIN_WORD_GAP_PT = 1.0
 _COLUMN_X_TOLERANCE_RATIO = 0.75
 _MIN_COLUMN_X_TOLERANCE_PT = 4.0
 _MIN_TABLE_ROWS = 2
 _MIN_TABLE_COLS = 2
+_REGION_TEXT_PAD_PT = 0.3
+# Table rules are stroked/filled hairlines; anything thicker is a cell fill or graphic.
+_RULE_MAX_THICKNESS_PT = 2.5
+_RULE_MIN_LENGTH_PT = 8.0
+_RULE_POSITION_TOLERANCE_PT = 1.5
+_RULE_MERGE_GAP_PT = 2.5
+_GRID_POSITION_TOLERANCE_PT = 2.0
+_GRID_OVERLAP_TOLERANCE_PT = 2.5
+_RULED_TABLE_OVERLAP_RATIO = 0.25
 
 
 @dataclass(frozen=True)
@@ -142,6 +154,40 @@ class _ColumnCluster:
         self.right = max(self.right, segment.right)
 
 
+# Rule lines are stored as (position, start, end): (y, x0, x1) horizontally and
+# (x, y0, y1) vertically, in PDF points with a bottom-left origin.
+_RuleLine = tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class _VectorGrid:
+    xs: tuple[float, ...]
+    ys: tuple[float, ...]  # descending: ys[0] is the top border, ys[-1] the bottom border
+    h_lines: tuple[_RuleLine, ...]
+    v_lines: tuple[_RuleLine, ...]
+
+
+class _DisjointSet:
+    def __init__(self, size: int) -> None:
+        self._parent = list(range(size))
+
+    def find(self, item: int) -> int:
+        root = item
+        while self._parent[root] != root:
+            root = self._parent[root]
+        while self._parent[item] != root:
+            next_item = self._parent[item]
+            self._parent[item] = root
+            item = next_item
+        return root
+
+    def union(self, left: int, right: int) -> None:
+        left_root = self.find(left)
+        right_root = self.find(right)
+        if left_root != right_root:
+            self._parent[right_root] = left_root
+
+
 def extract_native_pdf_page(
     input_path: str | Path,
     page_index: int,
@@ -164,9 +210,21 @@ def extract_native_pdf_page(
                 raw_width, raw_height = page.get_size()
                 width_pt = float(raw_width) if float(raw_width) > 0 else 1.0
                 height_pt = float(raw_height) if float(raw_height) > 0 else 1.0
+                raw_h_rules, raw_v_rules = _read_rule_lines(page)
                 textpage = page.get_textpage()
                 try:
                     chars = _read_chars(textpage)
+                    lines = _build_lines(chars, height_pt)
+                    row_segments = [_split_segments(line, height_pt, textpage) for line in lines]
+                    lines = _apply_segment_text(lines, row_segments)
+                    ruled_tables = _extract_ruled_tables(
+                        _detect_vector_grids(raw_h_rules, raw_v_rules),
+                        textpage=textpage,
+                        chars=chars,
+                        page_index=page_index,
+                        page_height=height_pt,
+                    )
+                    segment_tables = _extract_tables(row_segments, page_index)
                 finally:
                     textpage.close()
             finally:
@@ -191,7 +249,6 @@ def extract_native_pdf_page(
             ),
         )
 
-    lines = _build_lines(chars, height_pt)
     if not lines:
         return NativePdfResult(
             page=None,
@@ -207,7 +264,7 @@ def extract_native_pdf_page(
     blocks = [
         _to_text_block(line, index, page_index, height_pt) for index, line in enumerate(lines)
     ]
-    tables = _extract_tables(lines, page_index, height_pt)
+    tables = _combine_tables(ruled_tables, segment_tables, page_index=page_index)
     page_ir = PageIR(
         page_index=page_index,
         width=width_pt,
@@ -255,7 +312,363 @@ def _read_chars(textpage: pdfium.PdfTextPage) -> list[_CharBox]:
     return chars
 
 
+def _read_rule_lines(
+    page: pdfium.PdfPage,
+) -> tuple[list[_RuleLine], list[_RuleLine]]:
+    """Read axis-aligned hairline path objects that can form table grids."""
+    horizontal: list[_RuleLine] = []
+    vertical: list[_RuleLine] = []
+    try:
+        page_objects = list(page.get_objects())
+    except Exception:
+        return horizontal, vertical
+    for page_object in page_objects:
+        if getattr(page_object, "type", None) != 2:
+            continue
+        try:
+            bounds = page_object.get_bounds()
+        except Exception:
+            continue
+        values = (float(bounds[0]), float(bounds[1]), float(bounds[2]), float(bounds[3]))
+        if not all(math.isfinite(value) for value in values):
+            continue
+        x0, y0, x1, y1 = values
+        if x1 < x0:
+            x0, x1 = x1, x0
+        if y1 < y0:
+            y0, y1 = y1, y0
+        width = x1 - x0
+        height = y1 - y0
+        if height <= _RULE_MAX_THICKNESS_PT and width >= _RULE_MIN_LENGTH_PT:
+            horizontal.append(((y0 + y1) / 2.0, x0, x1))
+        elif width <= _RULE_MAX_THICKNESS_PT and height >= _RULE_MIN_LENGTH_PT:
+            vertical.append(((x0 + x1) / 2.0, y0, y1))
+    return horizontal, vertical
+
+
+def _merge_intervals(
+    intervals: list[tuple[float, float]],
+    gap_tolerance: float,
+) -> list[tuple[float, float]]:
+    if not intervals:
+        return []
+    ordered = sorted(intervals)
+    merged: list[tuple[float, float]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        last_start, last_end = merged[-1]
+        if start <= last_end + gap_tolerance:
+            merged[-1] = (last_start, max(last_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _cluster_positions(values: list[float], tolerance: float) -> list[float]:
+    if not values:
+        return []
+    ordered = sorted(values)
+    clusters: list[list[float]] = [[ordered[0]]]
+    for value in ordered[1:]:
+        if abs(value - clusters[-1][-1]) <= tolerance:
+            clusters[-1].append(value)
+        else:
+            clusters.append([value])
+    return [sum(cluster) / len(cluster) for cluster in clusters]
+
+
+def _merge_rule_lines(raw_rules: list[_RuleLine]) -> list[_RuleLine]:
+    if not raw_rules:
+        return []
+    ordered = sorted(raw_rules, key=lambda rule: (rule[0], rule[1], rule[2]))
+    merged: list[_RuleLine] = []
+    group: list[_RuleLine] = [ordered[0]]
+    for rule in ordered[1:]:
+        if abs(rule[0] - group[-1][0]) <= _RULE_POSITION_TOLERANCE_PT:
+            group.append(rule)
+            continue
+        merged.extend(_flush_rule_group(group))
+        group = [rule]
+    merged.extend(_flush_rule_group(group))
+    return merged
+
+
+def _flush_rule_group(group: list[_RuleLine]) -> list[_RuleLine]:
+    position = sum(rule[0] for rule in group) / len(group)
+    intervals = _merge_intervals([(rule[1], rule[2]) for rule in group], _RULE_MERGE_GAP_PT)
+    return [(position, start, end) for start, end in intervals]
+
+
+def _is_covered(
+    position: float,
+    start: float,
+    end: float,
+    rules: Sequence[_RuleLine],
+) -> bool:
+    if end <= start:
+        return False
+    matching = [
+        (min(rule[1], rule[2]), max(rule[1], rule[2]))
+        for rule in rules
+        if abs(rule[0] - position) <= _GRID_POSITION_TOLERANCE_PT
+    ]
+    intervals = _merge_intervals(matching, gap_tolerance=1.0)
+    covered = sum(
+        max(0.0, min(interval_end, end) - max(interval_start, start))
+        for interval_start, interval_end in intervals
+        if min(interval_end, end) > max(interval_start, start)
+    )
+    return covered >= 0.5 * (end - start)
+
+
+def _detect_vector_grids(
+    raw_h_rules: list[_RuleLine],
+    raw_v_rules: list[_RuleLine],
+) -> list[_VectorGrid]:
+    h_lines = _merge_rule_lines(raw_h_rules)
+    v_lines = _merge_rule_lines(raw_v_rules)
+    if len(h_lines) < 2 or len(v_lines) < 2:
+        return []
+
+    line_set = _DisjointSet(len(v_lines))
+    for index, (_x_value, y_start, y_end) in enumerate(v_lines):
+        for other_index in range(index + 1, len(v_lines)):
+            _other_x, other_start, other_end = v_lines[other_index]
+            overlap = min(y_end, other_end) - max(y_start, other_start)
+            longer = max(y_end - y_start, other_end - other_start)
+            # Verticals of one table share most of their height, while full-page borders
+            # or separator rules extend far beyond the table and must not join its grid.
+            if longer > 0 and overlap >= 0.35 * longer:
+                line_set.union(index, other_index)
+
+    # Interior column rules can be interrupted by merged cells; a horizontal rule that
+    # touches them still proves they belong to the same table.
+    for h_position, h_start, h_end in h_lines:
+        touching = [
+            index
+            for index, (x_value, y_start, y_end) in enumerate(v_lines)
+            if h_start - _GRID_POSITION_TOLERANCE_PT
+            <= x_value
+            <= h_end + _GRID_POSITION_TOLERANCE_PT
+            and y_start - _GRID_POSITION_TOLERANCE_PT
+            <= h_position
+            <= y_end + _GRID_POSITION_TOLERANCE_PT
+        ]
+        for other_index in touching[1:]:
+            line_set.union(touching[0], other_index)
+
+    grouped: dict[int, list[_RuleLine]] = {}
+    for index, line in enumerate(v_lines):
+        grouped.setdefault(line_set.find(index), []).append(line)
+
+    grids: list[_VectorGrid] = []
+    for group in grouped.values():
+        xs = _cluster_positions([line[0] for line in group], _GRID_POSITION_TOLERANCE_PT)
+        if len(xs) < _MIN_TABLE_COLS + 1:
+            continue
+        x_min, x_max = xs[0], xs[-1]
+        y_min = min(line[1] for line in group) - _GRID_OVERLAP_TOLERANCE_PT
+        y_max = max(line[2] for line in group) + _GRID_OVERLAP_TOLERANCE_PT
+        related_h: list[_RuleLine] = []
+        for h_line in h_lines:
+            y_value, x_start, x_end = h_line
+            if not y_min <= y_value <= y_max:
+                continue
+            overlap = min(x_end, x_max) - max(x_start, x_min)
+            if overlap <= 0:
+                continue
+            if overlap >= 0.5 * min(x_end - x_start, x_max - x_min):
+                related_h.append(h_line)
+        ys = sorted(
+            _cluster_positions([line[0] for line in related_h], _GRID_POSITION_TOLERANCE_PT),
+            reverse=True,
+        )
+        if len(ys) < 2:
+            continue
+        grids.append(
+            _VectorGrid(
+                xs=tuple(xs),
+                ys=tuple(ys),
+                h_lines=tuple(related_h),
+                v_lines=tuple(group),
+            )
+        )
+    return grids
+
+
+def _extract_ruled_tables(
+    grids: list[_VectorGrid],
+    *,
+    textpage: pdfium.PdfTextPage,
+    chars: list[_CharBox],
+    page_index: int,
+    page_height: float,
+) -> list[TableIR]:
+    tables: list[TableIR] = []
+    for grid in grids:
+        table = _build_ruled_table(
+            grid,
+            textpage=textpage,
+            chars=chars,
+            page_index=page_index,
+            page_height=page_height,
+            table_index=len(tables),
+        )
+        if table is not None:
+            tables.append(table)
+    return tables
+
+
+def _build_ruled_table(
+    grid: _VectorGrid,
+    *,
+    textpage: pdfium.PdfTextPage,
+    chars: list[_CharBox],
+    page_index: int,
+    page_height: float,
+    table_index: int,
+) -> TableIR | None:
+    n_rows = len(grid.ys) - 1
+    n_cols = len(grid.xs) - 1
+    if n_rows < 1 or n_cols < _MIN_TABLE_COLS:
+        return None
+
+    cells_set = _DisjointSet(n_rows * n_cols)
+
+    def cell_index(row: int, col: int) -> int:
+        return row * n_cols + col
+
+    # Adjacent base cells belong to one logical cell when no rule separates them.
+    for row in range(n_rows):
+        row_top = grid.ys[row]
+        row_bottom = grid.ys[row + 1]
+        for col in range(n_cols - 1):
+            boundary_x = grid.xs[col + 1]
+            if not _is_covered(boundary_x, row_bottom, row_top, grid.v_lines):
+                cells_set.union(cell_index(row, col), cell_index(row, col + 1))
+    for row in range(n_rows - 1):
+        boundary_y = grid.ys[row + 1]
+        for col in range(n_cols):
+            if not _is_covered(boundary_y, grid.xs[col], grid.xs[col + 1], grid.h_lines):
+                cells_set.union(cell_index(row, col), cell_index(row + 1, col))
+
+    components: dict[int, list[tuple[int, int]]] = {}
+    for row in range(n_rows):
+        for col in range(n_cols):
+            components.setdefault(cells_set.find(cell_index(row, col)), []).append((row, col))
+
+    cells: list[TableCell] = []
+    cell_bboxes: list[BBox] = []
+    for component in sorted(components.values(), key=lambda slots: (min(slots)[0], min(slots)[1])):
+        rows = [row for row, _ in component]
+        cols = [col for _, col in component]
+        row_min, row_max = min(rows), max(rows)
+        col_min, col_max = min(cols), max(cols)
+        row_span = row_max - row_min + 1
+        col_span = col_max - col_min + 1
+        if len(component) != row_span * col_span:
+            # Non-rectangular rule layout; leave the page to the segment-based extractor.
+            return None
+        left = grid.xs[col_min]
+        right = grid.xs[col_max + 1]
+        top = grid.ys[row_min]
+        bottom = grid.ys[row_max + 1]
+        text = _text_in_region(textpage, chars, left, bottom, right, top)
+        if not text:
+            continue
+        bbox = _to_bbox(left, bottom, right, top, page_height)
+        cell_bboxes.append(bbox)
+        cells.append(
+            TableCell(
+                row=row_min,
+                col=col_min,
+                row_span=row_span,
+                col_span=col_span,
+                raw_text=text,
+                confidence=None,
+                bbox=bbox,
+            )
+        )
+    if not cells:
+        return None
+    table_bbox: BBox = (
+        min(box[0] for box in cell_bboxes),
+        min(box[1] for box in cell_bboxes),
+        max(box[2] for box in cell_bboxes),
+        max(box[3] for box in cell_bboxes),
+    )
+    return TableIR(
+        table_id=f"p{page_index + 1}-t{table_index + 1}",
+        n_rows=n_rows,
+        n_cols=n_cols,
+        cells=cells,
+        bbox=table_bbox,
+        confidence=None,
+    )
+
+
+def _text_in_region(
+    textpage: pdfium.PdfTextPage,
+    chars: list[_CharBox],
+    left: float,
+    bottom: float,
+    right: float,
+    top: float,
+) -> str:
+    try:
+        bounded = textpage.get_text_bounded(
+            left=left,
+            bottom=bottom,
+            right=right,
+            top=top,
+        )
+    except Exception:
+        bounded = ""
+    text = _normalize_region_text(bounded)
+    if text:
+        return text
+    selected = [
+        char
+        for char in chars
+        if not char.is_space
+        and left - 0.5 <= char.center_x <= right + 0.5
+        and bottom - 0.5 <= char.center_y <= top + 0.5
+    ]
+    return _text_from_chars(selected)
+
+
+def _normalize_region_text(text: str) -> str:
+    # PDFium may keep visual line breaks inside a merged cell; one-line cell values are
+    # what spreadsheet cells expect, and Korean words already carry their own spaces.
+    return " ".join(text.split())
+
+
+def _text_from_chars(chars: list[_CharBox]) -> str:
+    if not chars:
+        return ""
+    groups: list[_LineGroup] = []
+    for char in sorted(chars, key=lambda item: (-item.top, item.left)):
+        target = next((group for group in groups if _same_line(group, char)), None)
+        if target is None:
+            groups.append(_LineGroup.seed(char))
+        else:
+            target.add(char)
+    groups.sort(key=lambda group: (-group.center_y, group.left))
+    parts: list[str] = []
+    for group in groups:
+        ordered = tuple(
+            sorted(
+                (char for char in group.chars if not char.is_space),
+                key=lambda item: (item.left, item.right, item.top),
+            )
+        )
+        text = _chars_to_text(ordered)
+        if text:
+            parts.append(text)
+    return " ".join(parts)
+
+
 def _build_lines(chars: list[_CharBox], page_height: float) -> list[_LayoutLine]:
+    _ = page_height
     non_space = [char for char in chars if not char.is_space]
     spaces = [char for char in chars if char.is_space]
     groups: list[_LineGroup] = []
@@ -284,12 +697,7 @@ def _build_lines(chars: list[_CharBox], page_height: float) -> list[_LayoutLine]
         if not visible:
             continue
         ordered = tuple(sorted(group.chars, key=lambda item: (item.left, item.right, item.top)))
-        font_height = max(
-            1.0,
-            max(char.top for char in visible) - min(char.bottom for char in visible),
-        )
-        gap_threshold = max(_MIN_COLUMN_GAP_PT, _COLUMN_GAP_FONT_RATIO * font_height)
-        text = _chars_to_text(ordered, gap_threshold)
+        text = _chars_to_text(ordered)
         if not text:
             continue
         lines.append(
@@ -306,6 +714,20 @@ def _build_lines(chars: list[_CharBox], page_height: float) -> list[_LayoutLine]
     return lines
 
 
+def _apply_segment_text(
+    lines: list[_LayoutLine],
+    row_segments: list[list[_Segment]],
+) -> list[_LayoutLine]:
+    refined: list[_LayoutLine] = []
+    for line, segments in zip(lines, row_segments, strict=True):
+        text = " ".join(segment.text for segment in segments if segment.text).strip()
+        if text and text != line.text:
+            refined.append(replace(line, text=text))
+        else:
+            refined.append(line)
+    return refined
+
+
 def _same_line(group: _LineGroup, char: _CharBox) -> bool:
     char_height = max(1.0, char.height)
     overlap = min(char.top, group.top) - max(char.bottom, group.bottom)
@@ -318,7 +740,7 @@ def _same_line(group: _LineGroup, char: _CharBox) -> bool:
     return abs(char.center_y - group.center_y) <= tolerance
 
 
-def _chars_to_text(chars: tuple[_CharBox, ...], gap_threshold: float) -> str:
+def _chars_to_text(chars: Sequence[_CharBox]) -> str:
     parts: list[str] = []
     previous: _CharBox | None = None
     for char in chars:
@@ -326,12 +748,19 @@ def _chars_to_text(chars: tuple[_CharBox, ...], gap_threshold: float) -> str:
             previous is not None
             and not previous.is_space
             and not char.is_space
-            and char.left - previous.right > gap_threshold
+            and _has_word_gap(previous, char)
         ):
             parts.append(" ")
         parts.append(" " if char.is_space else char.text)
         previous = char
     return "".join(parts).strip()
+
+
+def _has_word_gap(previous: _CharBox, current: _CharBox) -> bool:
+    gap = current.left - previous.right
+    font_height = max(1.0, max(previous.height, current.height))
+    threshold = max(_MIN_WORD_GAP_PT, _WORD_GAP_FONT_RATIO * font_height)
+    return gap > threshold
 
 
 def _to_bbox(
@@ -364,8 +793,48 @@ def _to_text_block(
     )
 
 
-def _split_segments(line: _LayoutLine, page_height: float) -> list[_Segment]:
-    gap_threshold = max(_MIN_COLUMN_GAP_PT, _COLUMN_GAP_FONT_RATIO * line.height)
+def _column_gap_threshold(chars: Sequence[_CharBox]) -> float:
+    heights = [char.height for char in chars if not char.is_space and char.height > 0]
+    if not heights:
+        return _MIN_COLUMN_GAP_PT
+    # The tallest glyph on the row sets the scale for letter-spaced headings, while the
+    # generous word-space allowance keeps whole phrases inside one segment.
+    return max(_MIN_COLUMN_GAP_PT, _COLUMN_GAP_FONT_RATIO * max(heights))
+
+
+def _text_for_chunk(
+    chunk: Sequence[_CharBox],
+    textpage: pdfium.PdfTextPage,
+) -> str:
+    visible = [char for char in chunk if not char.is_space]
+    if not visible:
+        return ""
+    left = min(char.left for char in visible)
+    bottom = min(char.bottom for char in visible)
+    right = max(char.right for char in visible)
+    top = max(char.top for char in visible)
+    try:
+        bounded = textpage.get_text_bounded(
+            left=left - _REGION_TEXT_PAD_PT,
+            bottom=bottom - _REGION_TEXT_PAD_PT,
+            right=right + _REGION_TEXT_PAD_PT,
+            top=top + _REGION_TEXT_PAD_PT,
+        )
+    except Exception:
+        bounded = ""
+    # PDFium's own extraction keeps word spaces that are missing from per-glyph boxes.
+    text = _normalize_region_text(bounded)
+    if text:
+        return text
+    return _chars_to_text(chunk)
+
+
+def _split_segments(
+    line: _LayoutLine,
+    page_height: float,
+    textpage: pdfium.PdfTextPage,
+) -> list[_Segment]:
+    gap_threshold = _column_gap_threshold(line.chars)
     chunks: list[list[_CharBox]] = []
     current: list[_CharBox] = []
     previous_right: float | None = None
@@ -383,7 +852,7 @@ def _split_segments(line: _LayoutLine, page_height: float) -> list[_Segment]:
         visible = [char for char in chunk if not char.is_space]
         if not visible:
             continue
-        text = _chars_to_text(tuple(chunk), math.inf)
+        text = _text_for_chunk(chunk, textpage)
         if not text:
             continue
         left = min(char.left for char in visible)
@@ -405,11 +874,9 @@ def _split_segments(line: _LayoutLine, page_height: float) -> list[_Segment]:
 
 
 def _extract_tables(
-    lines: list[_LayoutLine],
+    row_segments: list[list[_Segment]],
     page_index: int,
-    page_height: float,
 ) -> list[TableIR]:
-    row_segments = [_split_segments(line, page_height) for line in lines]
     runs: list[list[list[_Segment]]] = []
     current: list[list[_Segment]] = []
     for segments in row_segments:
@@ -428,6 +895,62 @@ def _extract_tables(
         if table is not None:
             tables.append(table)
     return tables
+
+
+def _combine_tables(
+    ruled_tables: list[TableIR],
+    segment_tables: list[TableIR],
+    *,
+    page_index: int,
+) -> list[TableIR]:
+    combined: list[TableIR] = list(ruled_tables)
+    for table in segment_tables:
+        if not _overlaps_any(table, ruled_tables):
+            combined.append(table)
+    combined.sort(key=lambda table: _table_sort_key(table))
+    return [
+        table.model_copy(update={"table_id": f"p{page_index + 1}-t{index + 1}"})
+        for index, table in enumerate(combined)
+    ]
+
+
+def _table_sort_key(table: TableIR) -> tuple[float, float, float, float]:
+    bbox = _table_bbox(table)
+    return (bbox[1], bbox[0], bbox[3], bbox[2])
+
+
+def _table_bbox(table: TableIR) -> BBox:
+    if table.bbox is not None:
+        return table.bbox
+    boxes = [cell.bbox for cell in table.cells if cell.bbox is not None]
+    if not boxes:
+        return (0.0, 0.0, 0.0, 0.0)
+    return (
+        min(box[0] for box in boxes),
+        min(box[1] for box in boxes),
+        max(box[2] for box in boxes),
+        max(box[3] for box in boxes),
+    )
+
+
+def _intersection_area(first: BBox, second: BBox) -> float:
+    width = max(0.0, min(first[2], second[2]) - max(first[0], second[0]))
+    height = max(0.0, min(first[3], second[3]) - max(first[1], second[1]))
+    return width * height
+
+
+def _overlaps_any(table: TableIR, ruled_tables: Sequence[TableIR]) -> bool:
+    box = _table_bbox(table)
+    area = max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
+    center_x = (box[0] + box[2]) / 2.0
+    center_y = (box[1] + box[3]) / 2.0
+    for ruled in ruled_tables:
+        ruled_box = _table_bbox(ruled)
+        if area > 0 and _intersection_area(box, ruled_box) >= _RULED_TABLE_OVERLAP_RATIO * area:
+            return True
+        if ruled_box[0] <= center_x <= ruled_box[2] and ruled_box[1] <= center_y <= ruled_box[3]:
+            return True
+    return False
 
 
 def _build_table(

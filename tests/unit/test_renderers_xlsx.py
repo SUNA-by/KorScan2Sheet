@@ -52,6 +52,7 @@ def _table(
     cells: list[TableCell],
     *,
     header_rows: int = 0,
+    bbox: tuple[float, float, float, float] | None = None,
 ) -> TableIR:
     return TableIR(
         table_id=table_id,
@@ -59,6 +60,7 @@ def _table(
         n_cols=n_cols,
         header_rows=header_rows,
         cells=cells,
+        bbox=bbox,
     )
 
 
@@ -103,7 +105,7 @@ def test_render_xlsx_merges_cells_and_applies_styles(tmp_path: Path) -> None:
         header_rows=1,
     )
     output = tmp_path / "out.xlsx"
-    result = render_xlsx(_doc(table), output, config=RunConfig())
+    result = render_xlsx(_doc(table), output, config=RunConfig(sheet_mode="per_table"))
 
     assert isinstance(result, XlsxRenderResult)
     assert result.output_path == output
@@ -147,7 +149,7 @@ def test_render_xlsx_warns_on_overlapping_merge_without_overwrite(tmp_path: Path
         ],
     )
     output = tmp_path / "conflict.xlsx"
-    result = render_xlsx(_doc(table), output, config=RunConfig())
+    result = render_xlsx(_doc(table), output, config=RunConfig(sheet_mode="per_table"))
 
     assert len(result.warnings) == 1
     warning = result.warnings[0]
@@ -177,7 +179,11 @@ def test_render_xlsx_formula_escape_vs_negative_numbers(tmp_path: Path) -> None:
     )
 
     safe_output = tmp_path / "safe.xlsx"
-    render_xlsx(_doc(table), safe_output, config=RunConfig(safe_formulas=True))
+    render_xlsx(
+        _doc(table),
+        safe_output,
+        config=RunConfig(sheet_mode="per_table", safe_formulas=True),
+    )
     ws = load_workbook(safe_output)["t1"]
     assert ws["A1"].value == "'=SUM(A1:A2)"
     assert ws["A1"].data_type == "s"
@@ -191,7 +197,11 @@ def test_render_xlsx_formula_escape_vs_negative_numbers(tmp_path: Path) -> None:
     assert isinstance(ws["B3"].value, int)
 
     raw_output = tmp_path / "raw.xlsx"
-    render_xlsx(_doc(table), raw_output, config=RunConfig(safe_formulas=False))
+    render_xlsx(
+        _doc(table),
+        raw_output,
+        config=RunConfig(sheet_mode="per_table", safe_formulas=False),
+    )
     raw_ws = load_workbook(raw_output)["t1"]
     assert raw_ws["A1"].value == "=SUM(A1:A2)"
     assert raw_ws["A1"].data_type == "f"
@@ -211,7 +221,11 @@ def test_render_xlsx_low_confidence_cell_gets_fill_and_comment(tmp_path: Path) -
         ],
     )
     output = tmp_path / "lowconf.xlsx"
-    render_xlsx(_doc(table), output, config=RunConfig(conf_threshold=0.5))
+    render_xlsx(
+        _doc(table),
+        output,
+        config=RunConfig(sheet_mode="per_table", conf_threshold=0.5),
+    )
     ws = load_workbook(output)["t1"]
 
     low = ws["A1"]
@@ -298,6 +312,243 @@ def test_sheet_modes_per_page_and_single(tmp_path: Path) -> None:
     assert single_ws["A1"].value == "값"
     # Second table starts after the first table's row plus one blank separator row.
     assert single_ws["A3"].value == "값"
+
+
+def _statement_document() -> DocumentIR:
+    title = _table(
+        "p1-t1",
+        2,
+        2,
+        [
+            _cell(0, 0, "거 래 명 세 서"),
+            _cell(0, 1, "문서번호: K2S-SAMPLE-0001"),
+            _cell(1, 0, "KorScan2Sheet 테스트용 가상 문서 (공급받는자 보관용)"),
+            _cell(1, 1, "발행일자: 2026-12-28"),
+        ],
+        bbox=(51.717, 55.922, 543.817, 94.994),
+    )
+    party = _table(
+        "p1-t2",
+        6,
+        4,
+        [
+            _cell(0, 0, "공급자 (Seller)", col_span=2),
+            _cell(0, 2, "공급받는자 (Buyer)", col_span=2),
+            _cell(1, 0, "등록번호"),
+            _cell(1, 1, "000-00-00000"),
+            _cell(1, 2, "등록번호"),
+            _cell(1, 3, "111-11-11111"),
+            _cell(2, 0, "상호(법인명)"),
+            _cell(2, 1, "가상물산 주식회사"),
+            _cell(2, 2, "상호(법인명)"),
+            _cell(2, 3, "테스트상사 주식회사"),
+            _cell(3, 0, "성명(대표자)"),
+            _cell(3, 1, "홍길동"),
+            _cell(3, 2, "성명(대표자)"),
+            _cell(3, 3, "김영희"),
+            _cell(4, 0, "사업장 주소"),
+            _cell(4, 1, "가상시 테스트구 샘플로 10"),
+            _cell(4, 2, "사업장 주소"),
+            _cell(4, 3, "가상시 확인구 예시대로 25"),
+            _cell(5, 0, "업태 / 종목"),
+            _cell(5, 1, "도소매 / 사무기기·전산소모품"),
+            _cell(5, 2, "업태 / 종목"),
+            _cell(5, 3, "서비스 / 소프트웨어 개발"),
+        ],
+        bbox=(51.422, 142.875, 544.125, 280.875),
+    )
+    item_rows = [
+        ("1", "A4 복사지 80g (2,500매)", "BOX", "5", "22,000", "110,000", "11,000"),
+        ("2", "레이저 프린터 토너 (검정)", "EA", "2", "65,000", "130,000", "13,000"),
+        ("3", "USB-C 멀티허브 (7포트)", "EA", "3", "45,000", "135,000", "13,500"),
+        ("4", "무선 키보드·마우스 세트", "SET", "2", "38,000", "76,000", "7,600"),
+        ("5", "모니터 받침대 (알루미늄)", "EA", "1", "49,000", "49,000", "4,900"),
+    ]
+    item_cells = [
+        _cell(0, 0, "순 번", row_span=2),
+        _cell(0, 1, "품목 및 규격", row_span=2),
+        _cell(0, 2, "수량 및 단가", col_span=3),
+        _cell(0, 5, "금액 (원)", col_span=2),
+        _cell(1, 2, "단위"),
+        _cell(1, 3, "수량"),
+        _cell(1, 4, "단가"),
+        _cell(1, 5, "공급가액"),
+        _cell(1, 6, "세액"),
+    ]
+    numeric_columns = {0, 3, 4, 5, 6}
+    for row_offset, row_values in enumerate(item_rows, start=2):
+        for col_offset, value in enumerate(row_values):
+            if col_offset in numeric_columns:
+                item_cells.append(
+                    _cell(
+                        row_offset,
+                        col_offset,
+                        value,
+                        value_type="int",
+                        parsed_value=int(value.replace(",", "")),
+                    )
+                )
+            else:
+                item_cells.append(_cell(row_offset, col_offset, value))
+    item_cells.extend(
+        [
+            _cell(7, 0, "소 계", col_span=3),
+            _cell(7, 3, "13", value_type="int", parsed_value=13),
+            _cell(7, 4, "-"),
+            _cell(7, 5, "500,000", value_type="currency", parsed_value=500000),
+            _cell(7, 6, "50,000", value_type="currency", parsed_value=50000),
+            _cell(8, 0, "합 계 금 액 (공급가액 + 세액)", col_span=5),
+            _cell(
+                8,
+                5,
+                "550,000 원",
+                col_span=2,
+                value_type="currency",
+                parsed_value=550000,
+            ),
+        ]
+    )
+    items = _table(
+        "p1-t3",
+        9,
+        7,
+        item_cells,
+        bbox=(51.422, 318.375, 544.125, 529.125),
+    )
+    # Includes blocks that duplicate table-contained lines; per-page layout must drop them.
+    block_specs = [
+        ("거 래 명 세 서 문서번호: K2S-SAMPLE-0001", (51.7, 55.9, 543.8, 78.0)),
+        ("1. 거래 당사자 정보", (52.0, 128.0, 154.3, 141.0)),
+        ("공급자 (Seller) 공급받는자 (Buyer)", (146.6, 142.9, 466.1, 156.0)),
+        ("2. 거래 품목 내역", (51.3, 304.0, 153.5, 317.0)),
+        (
+            "1 A4 복사지 80g (2,500매) BOX 5 22,000 110,000 11,000",
+            (62.0, 349.0, 522.0, 362.0),
+        ),
+        ("비고 및 안내사항", (63.0, 548.0, 160.0, 561.0)),
+        (
+            "• 본 문서는 KorScan2Sheet의 표 구조 복원, 병합 셀(rowspan/colspan) 처리 및 "
+            "엑셀/CSV/DOCX 변환 테스",
+            (62.8, 565.0, 520.0, 578.0),
+        ),
+        ("트를 위해 생성된 100% 가상 데이터입니다.", (63.0, 579.0, 280.0, 592.0)),
+        (
+            "• 실제 사업자등록번호, 상호, 거래 내역과는 무관합니다.",
+            (62.8, 595.0, 290.0, 608.0),
+        ),
+        (
+            "KorScan2Sheet Test Sample (Virtual Data Only) Page 1 of 1",
+            (51.6, 800.0, 400.0, 813.0),
+        ),
+    ]
+    blocks = [
+        TextBlock(
+            block_id=f"p1-b{index + 1}",
+            role="paragraph",
+            text=text,
+            bbox=bbox,
+            reading_order=index,
+        )
+        for index, (text, bbox) in enumerate(block_specs)
+    ]
+    page = PageIR(
+        page_index=0,
+        width=594.96,
+        height=841.92,
+        bbox_unit="pt",
+        route="native_pdf",
+        engine_used="native_pdf",
+        blocks=blocks,
+        tables=[title, party, items],
+    )
+    return DocumentIR(
+        run_id="r1",
+        source_path_name="statement.pdf",
+        source_sha256="0" * 64,
+        page_count=1,
+        pages=[page],
+    )
+
+
+def test_render_xlsx_default_per_page_statement_structure(tmp_path: Path) -> None:
+    output = tmp_path / "statement.xlsx"
+    result = render_xlsx(_statement_document(), output, config=RunConfig())
+
+    assert result.sheet_count == 1
+    assert result.warnings == []
+    workbook = load_workbook(output)
+    assert workbook.sheetnames == ["Page 1"]
+    ws = workbook["Page 1"]
+    assert ws.max_row == 27
+    assert ws.max_column == 7
+    assert {str(merged) for merged in ws.merged_cells.ranges} == {
+        "A5:B5",
+        "C5:D5",
+        "A13:A14",
+        "B13:B14",
+        "C13:E13",
+        "F13:G13",
+        "A20:C20",
+        "A21:E21",
+        "F21:G21",
+    }
+
+    # Three tables and the surrounding page text share one sheet in visual order.
+    assert ws["A1"].value == "거 래 명 세 서"
+    assert ws["B1"].value == "문서번호: K2S-SAMPLE-0001"
+    assert ws["A4"].value == "1. 거래 당사자 정보"
+    assert ws["A7"].value == "상호(법인명)"
+    assert ws["B7"].value == "가상물산 주식회사"
+    assert ws["D7"].value == "테스트상사 주식회사"
+    assert ws["A12"].value == "2. 거래 품목 내역"
+    assert ws["A13"].value == "순 번"
+    assert ws["B13"].value == "품목 및 규격"
+    assert ws["C13"].value == "수량 및 단가"
+    assert ws["F13"].value == "금액 (원)"
+    assert ws["A14"].value is None
+    assert ws["C14"].value == "단위"
+    assert [ws.cell(row=row, column=2).value for row in range(15, 20)] == [
+        "A4 복사지 80g (2,500매)",
+        "레이저 프린터 토너 (검정)",
+        "USB-C 멀티허브 (7포트)",
+        "무선 키보드·마우스 세트",
+        "모니터 받침대 (알루미늄)",
+    ]
+    assert [ws.cell(row=row, column=1).value for row in range(15, 20)] == [1, 2, 3, 4, 5]
+    assert [ws.cell(row=15, column=col).value for col in range(3, 8)] == [
+        "BOX",
+        5,
+        22000,
+        110000,
+        11000,
+    ]
+    assert ws["A20"].value == "소 계"
+    assert ws["D20"].value == 13
+    assert ws["F20"].value == 500000
+    assert ws["G20"].value == 50000
+    assert ws["A21"].value == "합 계 금 액 (공급가액 + 세액)"
+    assert ws["F21"].value == 550000
+    assert ws["A3"].value is None
+    assert ws["A11"].value is None
+    assert ws["A22"].value is None
+    assert ws["A23"].value == "비고 및 안내사항"
+    assert ws["A27"].value == "KorScan2Sheet Test Sample (Virtual Data Only) Page 1 of 1"
+
+
+def test_render_xlsx_per_page_without_block_bboxes_keeps_tables_in_order(tmp_path: Path) -> None:
+    document = _doc(
+        _simple_table("t1"),
+        _simple_table("t2"),
+        blocks=[TextBlock(block_id="b1", role="heading", text="제목", reading_order=0)],
+    )
+    output = tmp_path / "no_bbox.xlsx"
+    result = render_xlsx(document, output, config=RunConfig())
+
+    assert result.sheet_count == 1
+    ws = load_workbook(output)["Page 1"]
+    assert ws["A1"].value == "제목"
+    assert ws["A3"].value == "값"
+    assert ws["A5"].value == "값"
 
 
 def test_render_xlsx_text_only_document_uses_text_sheet(tmp_path: Path) -> None:

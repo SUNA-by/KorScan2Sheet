@@ -51,7 +51,7 @@ class RunConfig(BaseModel):
     force_ocr: bool = False
     preprocess: Literal["none", "fast", "scan_clean", "heavy_stamp"] = "scan_clean"
     suppress_stamp: bool = False
-    sheet_mode: Literal["per_table", "per_page", "single"] = "per_table"
+    sheet_mode: Literal["per_table", "per_page", "single"] = "per_page"
     preserve_raw: bool = False
     safe_formulas: bool = True
     conf_threshold: float = Field(default=0.5, ge=0.0, le=1.0)

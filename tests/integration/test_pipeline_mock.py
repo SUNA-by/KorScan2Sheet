@@ -262,7 +262,7 @@ def test_pipeline_cancelled_token_aborts_with_cancelled_error(tmp_path: Path) ->
 def test_pipeline_preserve_raw_keeps_source_strings(tmp_path: Path) -> None:
     input_path = _write_input(tmp_path)
     out_dir = tmp_path / "raw_out"
-    runner = PipelineRunner(RunConfig(engine="mock", preserve_raw=True))
+    runner = PipelineRunner(RunConfig(engine="mock", sheet_mode="per_table", preserve_raw=True))
 
     result = runner.run(input_path, out_dir, formats="xlsx")
 

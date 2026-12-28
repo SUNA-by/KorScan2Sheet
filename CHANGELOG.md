@@ -3,6 +3,29 @@
 KorScan2Sheet의 주요 변경 사항을 기록합니다. 형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따르며,
 버전은 `pyproject.toml`의 `0.1.0`을 기준으로 합니다.
 
+## [0.1.1] - 2026-12-28
+
+### Fixed
+- 디지털 PDF(`native_pdf`)에 vector 선/테두리 기반 ruled-grid 표 추출을 추가해 한 페이지의 제목·거래 당사자·품목내역·합계 표를 누락 없이 추출하고, 병합 셀(`row_span`/`col_span`)을 IR까지 유지.
+- PDFium 문자 박스 간격 기반 단어 공백 복원과 문자 높이 기준 컬럼 분리 임계값 적용으로 한글 띄어쓰기 소실 및 헤더 컬럼 융합 완화.
+- `OccupancyGrid` 검증을 통과한 병합 셀이 XLSX 병합 셀까지 그대로 반영.
+- 한 페이지의 여러 표와 텍스트를 시각 순서대로 단일 시트(`Page 1` 등)에 1개 빈 행 간격으로 배치하는 `sheet_mode="per_page"`를 기본값으로 변경. `batch`에도 `--sheet-mode` 옵션 추가(기존 `per_table`/`single` 호환 유지).
+- 거래명세서 구조 회귀 테스트 추가(단일 시트, 품목 5행+소계+합계, 한글 띄어쓰기/병합 셀 유지). 전체 테스트 328 passed, 2 skipped.
+
+### Changed
+- XLSX 기본 `sheet_mode`를 `per_table`에서 `per_page`로 변경.
+- `convert`/`batch` CLI에 `--sheet-mode per_page|per_table|single` 옵션 공통 적용.
+
+## [Unreleased]
+
+### Fixed
+- 디지털 PDF(`native_pdf`)에 vector 선/테두리 기반 ruled-grid 표 추출을 추가해 한 페이지의 제목·거래 당사자·품목내역·합계 표를 누락 없이 추출하고, 병합 셀(`row_span`/`col_span`)을 IR까지 유지.
+- PDFium 문자 박스 간격 기반 단어 공백 복원과 문자 높이 기준 컬럼 분리 임계값 적용으로 한글 띄어쓰기 소실 및 헤더 컬럼 융합 완화.
+- `OccupancyGrid` 검증을 통과한 병합 셀이 XLSX 병합 셀까지 그대로 반영.
+
+### Changed
+- XLSX 기본 `sheet_mode`를 `per_page`로 변경하고 `batch`에도 `--sheet-mode` 옵션 추가. 같은 페이지의 표/텍스트를 시각 순서대로 단일 시트에 배치하며 `per_table`/`single`은 호환 유지.
+
 ## [0.1.0] - 2026-12-28 (M0~M6 완료, 릴리스 준비 상태)
 
 ### M0 — 스캐폴딩 및 기반 계약

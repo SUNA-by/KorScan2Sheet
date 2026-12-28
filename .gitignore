@@ -22,6 +22,8 @@ build/
 dist/
 *.spec
 *.exe
+*.exe.sha256
+*.sha256
 *.msi
 *.part
 

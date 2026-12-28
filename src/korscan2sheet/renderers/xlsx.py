@@ -53,6 +53,7 @@ class _SheetPlan:
     fallback: str
     tables: tuple[tuple[int, TableIR], ...] = ()
     blocks: tuple[TextBlock, ...] = ()
+    interleave: bool = False
 
 
 def sanitize_sheet_name(raw_name: str, *, fallback: str = "Sheet") -> str:
@@ -160,12 +161,19 @@ def _build_sheet_plans(document: DocumentIR, sheet_mode: str) -> list[_SheetPlan
                     )
                 )
         elif sheet_mode == "per_page" and (page_tables or page.blocks):
+            page_tables_only = [table for _, table in page_tables]
+            page_blocks = tuple(
+                block
+                for block in page.blocks
+                if not _block_covered_by_tables(block, page_tables_only)
+            )
             plans.append(
                 _SheetPlan(
                     raw_name=f"Page {page.page_index + 1}",
                     fallback=f"Page{page.page_index + 1}",
                     tables=tuple(page_tables),
-                    blocks=tuple(page.blocks),
+                    blocks=page_blocks,
+                    interleave=True,
                 )
             )
 
@@ -191,6 +199,9 @@ def _write_plan(ws: Worksheet, plan: _SheetPlan, *, config: RunConfig) -> list[W
     widths: dict[int, int] = {}
     row = 1
 
+    if plan.interleave and plan.blocks and plan.tables and _plan_has_consistent_bboxes(plan):
+        return _write_interleaved_plan(ws, plan, config=config)
+
     if plan.blocks:
         row = _write_blocks_at(ws, plan.blocks, start_row=row, config=config, widths=widths)
         if plan.tables:
@@ -212,6 +223,88 @@ def _write_plan(ws: Worksheet, plan: _SheetPlan, *, config: RunConfig) -> list[W
     return warnings
 
 
+def _write_interleaved_plan(
+    ws: Worksheet,
+    plan: _SheetPlan,
+    *,
+    config: RunConfig,
+) -> list[WarningItem]:
+    """Lay out per-page blocks and tables in visual top-to-bottom order."""
+    warnings: list[WarningItem] = []
+    widths: dict[int, int] = {}
+    widths.setdefault(1, 0)
+    entries: list[tuple[float, float, int, int, TextBlock | TableIR, int | None]] = []
+    for index, block in enumerate(plan.blocks):
+        assert block.bbox is not None
+        entries.append((block.bbox[1], block.bbox[0], 0, index, block, None))
+    for index, (page_index, table) in enumerate(plan.tables):
+        assert table.bbox is not None
+        entries.append((table.bbox[1], table.bbox[0], 1, index, table, page_index))
+    entries.sort(key=lambda entry: (entry[0], entry[1], entry[2], entry[3]))
+
+    row = 1
+    for _y, _x, _kind, _index, item, entry_page in entries:
+        if isinstance(item, TextBlock):
+            row = _write_block_at(ws, item, row=row, config=config, widths=widths)
+            continue
+        assert entry_page is not None
+        next_row, table_warnings = _write_table_at(
+            ws,
+            item,
+            page_index=entry_page,
+            start_row=row,
+            config=config,
+            widths=widths,
+        )
+        warnings.extend(table_warnings)
+        # One blank row separates consecutive tables and any following text block.
+        row = next_row + 1
+
+    _apply_widths(ws, widths)
+    return warnings
+
+
+def _plan_has_consistent_bboxes(plan: _SheetPlan) -> bool:
+    return all(block.bbox is not None for block in plan.blocks) and all(
+        table.bbox is not None for _, table in plan.tables
+    )
+
+
+def _block_covered_by_tables(block: TextBlock, tables: list[TableIR]) -> bool:
+    bbox = block.bbox
+    if bbox is None:
+        return False
+    center_x = (bbox[0] + bbox[2]) / 2.0
+    center_y = (bbox[1] + bbox[3]) / 2.0
+    for table in tables:
+        table_bbox = table.bbox
+        if table_bbox is None:
+            continue
+        if (
+            table_bbox[0] <= center_x <= table_bbox[2]
+            and table_bbox[1] <= center_y <= table_bbox[3]
+        ):
+            return True
+    return False
+
+
+def _write_block_at(
+    ws: Worksheet,
+    block: TextBlock,
+    *,
+    row: int,
+    config: RunConfig,
+    widths: dict[int, int],
+) -> int:
+    widths.setdefault(1, 0)
+    value = escape_formula_cell(block.text, safe_formulas=config.safe_formulas)
+    target = ws.cell(row=row, column=1)
+    target.value = value
+    target.font = Font(name=KOREAN_FONT_NAME, size=10, bold=block.role == "heading")
+    widths[1] = max(widths[1], _display_width(value) + 2)
+    return row + 1
+
+
 def _write_blocks_at(
     ws: Worksheet,
     blocks: tuple[TextBlock, ...],
@@ -220,15 +313,9 @@ def _write_blocks_at(
     config: RunConfig,
     widths: dict[int, int],
 ) -> int:
-    widths.setdefault(1, 0)
     row = start_row
     for block in blocks:
-        value = escape_formula_cell(block.text, safe_formulas=config.safe_formulas)
-        target = ws.cell(row=row, column=1)
-        target.value = value
-        target.font = Font(name=KOREAN_FONT_NAME, size=10, bold=block.role == "heading")
-        widths[1] = max(widths[1], _display_width(value) + 2)
-        row += 1
+        row = _write_block_at(ws, block, row=row, config=config, widths=widths)
     return row
 
 
