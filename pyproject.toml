@@ -1,0 +1,82 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "korscan2sheet"
+version = "0.1.0"
+description = "Offline Korean PDF/image scan to XLSX/CSV/DOCX converter"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "KorScan2Sheet Contributors" }]
+classifiers = [
+  "License :: OSI Approved :: MIT License",
+]
+dependencies = [
+  "pydantic>=2.7,<3",
+  "platformdirs>=4.2",
+  "PyYAML>=6.0.1",
+  "openpyxl>=3.1,<4",
+  "python-docx>=1.1,<2",
+  "Pillow>=10,<13",
+  "pypdfium2>=4.30,<6",
+  "numpy>=1.26,<3",
+  "opencv-python-headless>=4.9,<6",
+]
+
+[project.optional-dependencies]
+ocr-paddle = ["paddleocr>=2.7,<3", "paddlepaddle>=2.6,<3"]
+ocr-docling = []
+ocr-tesseract = ["pytesseract>=0.3.10"]
+gui = ["PySide6>=6.7"]
+dev = [
+  "pytest>=8.2",
+  "ruff>=0.6",
+  "mypy>=1.10",
+  "types-PyYAML>=6.0.12.20240808",
+]
+
+[project.scripts]
+korscan2sheet = "korscan2sheet.cli.main:main"
+korscan2sheet-gui = "korscan2sheet.gui.app:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+  "ocr_engine: requires real OCR SDK/model installation",
+  "gui: requires PySide6/GUI environment",
+  "slow: long-running batch/benchmark tests",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src"]
+strict = false
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_return_any = false
+no_implicit_optional = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["paddleocr.*", "docling.*", "pytesseract.*", "PySide6.*", "fitz.*", "cv2.*"]
+ignore_missing_imports = true

@@ -1,0 +1,43 @@
+# Python caches / bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Virtual environments / local tooling
+.venv/
+venv/
+env/
+.env
+.env.*
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# PyInstaller / Windows packaging outputs (never commit build artifacts)
+build/
+dist/
+*.spec
+*.exe
+*.msi
+*.part
+
+# Model weights and OCR binaries (downloaded explicitly, never bundled/committed)
+*.pt
+*.pth
+*.onnx
+*.bin
+*.gguf
+*.safetensors
+*.ckpt
+*.traineddata
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
